@@ -1,0 +1,560 @@
+"""Periodic Skill Graph optimization, drift detection, maintenance digests, and systemd timer setup."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .drawer import (
+    DOMAINS,
+    _format_frontmatter,
+    _jaccard,
+    _parse_frontmatter,
+    _terms,
+    discover_skills,
+    drawer_root,
+    export_router_skill,
+    import_skills,
+    optimize_skill,
+    prune_drawer,
+    rebuild_indexes,
+)
+from .graph import SkillGraph
+
+_UNIT_NAME = "skill-drawer-maintain"
+
+
+def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
+    """Find newly admitted for_skill=True reports not yet covered by any active skill, plus drift hits."""
+    covered_posts: set[str] = set()
+    for sk in active_skills:
+        for src in json.loads(sk["sources_json"]):
+            covered_posts.add(str(src))
+
+    posts_dir = state / "posts"
+    new_candidates = []
+    drift_candidates = []
+    if not posts_dir.is_dir():
+        return {"new_skill_candidates": [], "drift_candidates": []}
+    try:
+        from ig_graph import admitted_report
+    except ImportError:
+        return {"new_skill_candidates": [], "drift_candidates": [], "unavailable": "yt-cortex not installed"}
+
+    skill_terms = [
+        (sk["slug"], sk["domain"], sk["subcategory"], _terms(sk["slug"] + " " + sk["description"]))
+        for sk in active_skills
+    ]
+
+    for report_path in sorted(posts_dir.glob("*/report.json")):
+        if report_path.is_symlink() or not report_path.is_file():
+            continue
+        try:
+            raw = json.loads(report_path.read_text(encoding="utf-8"))
+            if not raw.get("admissions"):
+                continue
+            curated = admitted_report(raw, for_skill=True)
+        except Exception:
+            continue
+        items = curated["analysis"].get("items", [])
+        insights = curated["analysis"].get("insights", [])
+        if not items and not insights:
+            continue
+        post_id = curated["id"]
+        if post_id in covered_posts:
+            continue
+
+        titles = [i["name"] for i in items] + [ins["title"] for ins in insights]
+        blob = " ".join(titles + [i["useful_for"] for i in items] + [ins["instruction"] for ins in insights])
+        b_terms = _terms(blob)
+
+        best_overlap = (0.0, None)
+        for slug, dom, sub, st in skill_terms:
+            sim = _jaccard(b_terms, st)
+            if sim > best_overlap[0]:
+                best_overlap = (round(sim, 3), f"{dom}/{sub}/{slug}")
+
+        entry = {
+            "post_id": post_id,
+            "title": curated.get("title") or titles[0],
+            "findings": titles[:4],
+            "closest_skill": best_overlap[1],
+            "similarity": best_overlap[0],
+            "command": f"skill-drawer from-report {post_id} --name <slug>",
+        }
+        if best_overlap[0] >= 0.22 and best_overlap[1]:
+            drift_candidates.append(entry)
+        else:
+            new_candidates.append(entry)
+
+    return {
+        "new_skill_candidates": new_candidates[:20],
+        "drift_candidates": drift_candidates[:20],
+    }
+
+
+def _scan_watched_dirs(
+    state: Path,
+    watch_dirs: list[Path],
+    active_by_slug: dict[str, dict],
+    archived_slugs: set[str],
+    seen_upstream: dict[str, str],
+) -> tuple[list[dict], dict[str, str]]:
+    """Check watched external skill directories (read-only) for genuinely new or upstream-modified skills."""
+    valid = [p.expanduser().resolve() for p in watch_dirs if p.expanduser().exists()]
+    if not valid:
+        return [], {}
+    root = drawer_root(state).resolve()
+    discovered, _ = discover_skills(valid)
+    arrivals = []
+    current_upstream: dict[str, str] = {}
+    for rec in discovered:
+        real_parent = rec.path.parent.resolve()
+        if rec.slug == "skill-drawer" or real_parent == root or root in real_parent.parents:
+            continue
+        current_upstream[rec.slug] = rec.sha256
+        if rec.slug in archived_slugs:
+            continue
+        existing = active_by_slug.get(rec.slug)
+        if existing is None:
+            arrivals.append({
+                "slug": rec.slug,
+                "status": "new",
+                "tokens": rec.tokens,
+                "suggested_location": f"{rec.domain}/{rec.subcategory}",
+                "source": str(rec.path.parent),
+            })
+        elif rec.slug in seen_upstream and seen_upstream[rec.slug] != rec.sha256:
+            arrivals.append({
+                "slug": rec.slug,
+                "status": "modified",
+                "tokens": rec.tokens,
+                "source": str(rec.path.parent),
+            })
+    return arrivals, current_upstream
+
+
+def _write_maintenance_digest(root: Path, report: dict) -> Path:
+    lines = [
+        "# Skill Graph Maintenance Digest",
+        "",
+        f"- **Ran at:** `{report['ran_at']}`",
+        f"- **Mode:** `{report['mode']}`",
+        f"- **Active skills:** {report['before']['active_skills']} → {report['after']['active_skills']}",
+        f"- **Total tokens:** {report['before']['total_tokens']} → {report['after']['total_tokens']} (delta: {report['tokens_delta']:+d})",
+        f"- **Avg health:** {report['before']['avg_health_score']} → {report['after']['avg_health_score']}",
+        "",
+    ]
+    if report["actions_applied"]:
+        lines.append("## Actions Applied")
+        lines.append("")
+        for act in report["actions_applied"]:
+            lines.append(f"- **{act['action']}** `{act['target']}` — {act['detail']}")
+        lines.append("")
+
+    if report["pending_queue"]:
+        lines.append("## Next Agent Tasks")
+        lines.append("")
+        for item in report["pending_queue"]:
+            lines.append(f"- **[{item['priority']}] {item['kind']}** — {item['summary']}")
+            if item.get("command"):
+                lines.append(f"  - Command: `{item['command']}`")
+        lines.append("")
+    else:
+        lines.append("## Next Agent Tasks")
+        lines.append("")
+        lines.append("_Clean — no pending merges, overflows, or knowledge drift items._")
+        lines.append("")
+
+    md_path = root / "MAINTENANCE.md"
+    md_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    (root / "maintenance-queue.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return md_path
+
+
+def _consolidate_sprawl_family(state: Path, prefix: str, slugs: list[str], active_by_slug: dict[str, dict]) -> dict | None:
+    """Consolidate >=3 prefix-sprawl skills (e.g. caveman*) into 1 parent skill + references/."""
+    members = [active_by_slug[s] for s in sorted(slugs) if s in active_by_slug]
+    if len(members) < 3:
+        return None
+    root = drawer_root(state)
+    parent = next((m for m in members if m["slug"] == prefix), members[0])
+    dom, sub = parent["domain"], parent["subcategory"]
+    if any((m["domain"], m["subcategory"]) != (dom, sub) or m["invocation"] == "user"
+           or any(t.startswith("trigger:") for t in json.loads(m["tags_json"])) for m in members):
+        return None
+    sources = [json.loads(m["sources_json"]) for m in members]
+    target_dir = root / "drawers" / dom / sub / prefix
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    arch = root / "archive" / f"sprawl-{prefix}-{stamp}"
+
+    # Stage member contents before moving originals
+    staged_refs: dict[str, str] = {}
+    routes: list[str] = []
+    for m in members:
+        p = Path(m["path"])
+        # Never strand scripts, references or other assets in the archive.
+        if not p.is_file() or any(child != p for child in p.parent.iterdir()):
+            return None
+        _, body = _parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+        sub_name = m["slug"].removeprefix(f"{prefix}-") if m["slug"] != prefix else "core"
+        ref_file = f"{sub_name}.md"
+        if ref_file in staged_refs:
+            return None
+        staged_refs[ref_file] = body.strip() + "\n"
+        short_desc = " ".join(m["description"].split())[:130] or sub_name
+        routes.append(f"- **`{sub_name}`** (`references/{ref_file}`) — {short_desc}")
+
+    arch.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for m in members:
+        mdir = Path(m["path"]).parent
+        if mdir.exists():
+            shutil.move(str(mdir), str(arch / m["slug"]))
+
+    target_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    refs_dir = target_dir / "references"
+    refs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for name, text in staged_refs.items():
+        (refs_dir / name).write_text(text, encoding="utf-8")
+
+    not_for = DOMAINS.get(dom, {}).get("not_for", "unrelated domains").rstrip(".")
+    desc = f"Use when applying `{prefix}` workflows ({len(members)} sub-modes consolidated). Not for {not_for.split(',')[0].lower()}."[:260]
+    fm = _format_frontmatter({
+        "name": prefix,
+        "description": desc,
+        "domain": dom,
+        "subcategory": sub,
+        "invocation": "model",
+        "tags": sorted({dom, sub, prefix}),
+        "sources": sorted(set().union(*sources)) if all(sources) else [],
+    })
+    skill_md = "\n".join([
+        fm,
+        "",
+        f"# {prefix.replace('-', ' ').title()} (Consolidated)",
+        "",
+        f"Consolidated from {len(members)} `{prefix}*` skills. Load **only** the single reference matching the active sub-task:",
+        "",
+        "## Sub-Modes",
+        "",
+        *routes,
+        "",
+        "## Completion Check",
+        "",
+        "- Verify the selected sub-mode's rule or command output before finishing.",
+        "",
+    ])
+    (target_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+    return {"prefix": prefix, "consolidated": len(members), "archived_to": str(arch), "target": str(target_dir / "SKILL.md")}
+
+
+def run_maintenance(
+    state: Path,
+    *,
+    apply: bool = False,
+    aggressive: bool = False,
+    consolidate_sprawl: bool = False,
+    import_new: bool = False,
+    watch_dirs: list[Path] | None = None,
+    stale_days: int = 45,
+    max_per_subcategory: int = 5,
+    min_score: int = 55,
+) -> dict:
+    """Run one periodic skill graph optimization and drift-detection cycle."""
+    root = drawer_root(state)
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    # Persist or reuse watch_dirs in maintenance-config.json
+    cfg_path = root / "maintenance-config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    if watch_dirs:
+        effective_watch = [p.expanduser().resolve() for p in watch_dirs]
+        if apply:
+            cfg["watch_dirs"] = [str(p) for p in effective_watch]
+            cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    else:
+        effective_watch = [Path(p) for p in cfg.get("watch_dirs", [])]
+
+    # Step 1: Sync graph & measure baseline
+    rebuild_indexes(state)
+    with SkillGraph(state) as graph:
+        before = graph.sync()
+        active_rows = [dict(r) for r in graph.db.execute("SELECT * FROM skills WHERE status='active'")]
+        archived_slugs = {r[0] for r in graph.db.execute("SELECT slug FROM skills WHERE status='archived'")}
+        active_by_slug = {r["slug"]: r for r in active_rows}
+        pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
+
+    inbox = _scan_knowledge_inbox(state, active_rows)
+    seen_upstream = dict(cfg.get("upstream_hashes", {}))
+    watch_arrivals, current_upstream = _scan_watched_dirs(
+        state, effective_watch, active_by_slug, archived_slugs, seen_upstream
+    )
+    if apply and current_upstream:
+        # Record upstream hashes for all skills already present (or archived) in the drawer
+        for slug, h in current_upstream.items():
+            if slug in active_by_slug or slug in archived_slugs or import_new:
+                seen_upstream[slug] = h
+        cfg["upstream_hashes"] = seen_upstream
+        cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    actions_applied: list[dict] = []
+    pending_queue: list[dict] = []
+
+    # Step 2: Safe auto-actions when apply=True
+    if apply:
+        # 2a. Optional import from watched external dirs
+        if import_new and effective_watch:
+            imp = import_skills(state, effective_watch, apply=True, archived=archived_slugs)
+            for item in imp["plan"]:
+                if "conflict" in item:
+                    pending_queue.append({
+                        "kind": "import_conflict", "priority": "medium",
+                        "summary": f"Skipped `{item['slug']}`: {item['conflict']['reason']}. Review its placement.",
+                    })
+            if imp["imported"]:
+                actions_applied.append({
+                    "action": "import_watched",
+                    "target": f"{imp['imported']} skill(s)",
+                    "detail": f"imported from {len(effective_watch)} watched dir(s)",
+                })
+
+        # 2b. Archive explicitly superseded skills (reversible -> archive/)
+        if pathologies["superseded"]:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            arch = root / "archive" / f"superseded-{stamp}"
+            for item in pathologies["superseded"]:
+                older = active_by_slug.get(item["older"])
+                if older:
+                    older_dir = Path(older["path"]).parent
+                    if older_dir.exists():
+                        arch.mkdir(parents=True, mode=0o700, exist_ok=True)
+                        shutil.move(str(older_dir), str(arch / older["slug"]))
+                        actions_applied.append({
+                            "action": "archive_superseded",
+                            "target": older["slug"],
+                            "detail": f"superseded by {item['newer']} (archived to {arch})",
+                        })
+
+        # 2c. Auto-optimize bloated skills (non-destructive offloading to references/ & scripts/)
+        for item in pathologies["bloated"]:
+            slug = item["slug"]
+            if any(a["action"] == "archive_superseded" and a["target"] == slug for a in actions_applied):
+                continue
+            try:
+                opt = optimize_skill(state, slug, apply=True)
+            except ValueError:
+                continue
+            if opt["tokens_saved"] > 0 or (opt["after_score"] or 0) > (opt["before_score"] or 0):
+                actions_applied.append({
+                    "action": "optimize",
+                    "target": slug,
+                    "detail": f"{opt['before_tokens']}→{opt['after_tokens']} tok, score {opt['before_score']}→{opt['after_score']}",
+                })
+
+        # 2c-bis. Optional safe prefix-sprawl consolidation (archives originals cleanly)
+        if consolidate_sprawl and pathologies["sprawl_families"]:
+            for fam in pathologies["sprawl_families"]:
+                done = _consolidate_sprawl_family(state, fam["prefix"], fam["skills"], active_by_slug)
+                if done:
+                    actions_applied.append({
+                        "action": "consolidate_sprawl",
+                        "target": fam["prefix"],
+                        "detail": f"merged {done['consolidated']} '{fam['prefix']}*' skills into 1 + references/ (archived to {done['archived_to']})",
+                    })
+
+        # 2d. Aggressive pruning ONLY when explicitly requested
+        if aggressive:
+            pr = prune_drawer(state, max_per_subcategory=max_per_subcategory, min_score=min_score, apply=True)
+            for slug in pr.get("archived", []):
+                actions_applied.append({
+                    "action": "prune_archived",
+                    "target": slug,
+                    "detail": f"moved to {pr.get('archive_dir')}",
+                })
+
+        export_router_skill(state)
+
+    # Step 3: Re-sync graph after actions and build concise human review queue
+    with SkillGraph(state) as graph:
+        after = graph.stats() if apply else before
+        if apply:
+            after = graph.sync()
+        post_pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
+
+        # Build prioritized review queue for remaining structural issues
+        for item in post_pathologies["superseded"]:
+            pending_queue.append({
+                "priority": "high",
+                "kind": "superseded",
+                "summary": f"`{item['older']}` is superseded by `{item['newer']}`.",
+                "command": "skill-drawer maintain --apply",
+            })
+        for cluster in post_pathologies["overlap_clusters"]:
+            a, b = cluster["skills"][0], cluster["skills"][1]
+            pending_queue.append({
+                "priority": "high" if cluster["max_similarity"] >= 0.45 else "medium",
+                "kind": "overlap_cluster",
+                "summary": f"Overlapping cluster ({cluster['max_similarity']}): {', '.join(cluster['skills'])} ({cluster['recommended_action']}).",
+                "command": f"skill-drawer merge {a} {b} --into <canonical-slug> --apply",
+            })
+        for fam in post_pathologies["sprawl_families"]:
+            pending_queue.append({
+                "priority": "medium",
+                "kind": "prefix_sprawl",
+                "summary": f"Review {fam['count']} `{fam['prefix']}*` skills for a common workflow. Preserve assets and invocation limits.",
+            })
+        for ov in post_pathologies["overflows"]:
+            pending_queue.append({
+                "priority": "medium",
+                "kind": "subcategory_overflow",
+                "summary": f"`{ov['domain']}/{ov['subcategory']}` has {ov['count']}/{ov['limit']} skills.",
+                "command": f"skill-drawer prune --max-per-subcategory {ov['limit']} --apply",
+            })
+        for item in post_pathologies["bloated"]:
+            if not apply:
+                pending_queue.append({
+                    "priority": "medium",
+                    "kind": "bloated_skill",
+                    "summary": f"`{item['slug']}` is {item['lines']} lines / ~{item['tokens']} tok (score {item['health_score']}).",
+                    "command": f"skill-drawer optimize {item['slug']} --apply",
+                })
+        for item in post_pathologies["stale_unused"]:
+            pending_queue.append({
+                "priority": "low",
+                "kind": "stale_unused",
+                "summary": f"`{item['slug']}` unused for {item['age_days']}d (score {item['health_score']}).",
+                "command": "skill-drawer prune --apply",
+            })
+        for drift in inbox["drift_candidates"]:
+            pending_queue.append({
+                "priority": "medium",
+                "kind": "knowledge_drift",
+                "summary": f"New admitted report `{drift['post_id']}` ({drift['title']}) overlaps `{drift['closest_skill']}` ({drift['similarity']}).",
+                "command": drift["command"],
+            })
+        for cand in inbox["new_skill_candidates"][:5]:
+            pending_queue.append({
+                "priority": "low",
+                "kind": "new_knowledge_inbox",
+                "summary": f"Admitted report `{cand['post_id']}` ({cand['title']}) has no drawer skill yet.",
+                "command": cand["command"],
+            })
+        if watch_arrivals and not (apply and import_new):
+            pending_queue.append({
+                "priority": "low",
+                "kind": "watched_dir_arrivals",
+                "summary": f"{len(watch_arrivals)} new/modified skill(s) detected in watched directories.",
+                "command": "skill-drawer maintain --apply --import-new",
+            })
+
+        mode = "apply-aggressive" if (apply and aggressive) else ("apply" if apply else "preview")
+        overlaps_found = len(post_pathologies["overlap_clusters"])
+        run_id = graph.record_maintenance(
+            mode=mode,
+            before=before,
+            after=after,
+            overlaps_found=overlaps_found,
+            actions_applied=actions_applied,
+            pending_queue=pending_queue,
+        )
+
+    report = {
+        "run_id": run_id,
+        "ran_at": datetime.now(timezone.utc).isoformat(),
+        "mode": mode,
+        "before": before,
+        "after": after,
+        "tokens_delta": after["total_tokens"] - before["total_tokens"],
+        "actions_applied": actions_applied,
+        "agent_tasks": pending_queue,
+        "pending_queue": pending_queue,
+        "inbox": inbox,
+        "watch_arrivals": watch_arrivals[:20],
+        "pathologies": post_pathologies,
+    }
+    digest_path = _write_maintenance_digest(root, report)
+    report["digest"] = str(digest_path)
+    return report
+
+
+def maintenance_history(state: Path, *, limit: int = 10) -> dict:
+    with SkillGraph(state, read_only=True) as graph:
+        return {"runs": graph.history(limit=limit), "stats": graph.stats()}
+
+
+def configure_schedule(
+    state: Path,
+    *,
+    calendar: str = "Sun *-*-* 03:30:00",
+    watch_dirs: list[Path] | None = None,
+    install: bool = False,
+    remove: bool = False,
+) -> dict:
+    """Preview, install, or remove a user-level systemd timer for periodic Skill Graph maintenance."""
+    if install and remove:
+        raise ValueError("pass either --install or --remove, not both")
+    executable = shutil.which("skill-drawer") or str(Path.home() / ".local/bin/skill-drawer")
+    watch_args = " ".join(f"--watch-dir {str(p.expanduser().resolve())}" for p in (watch_dirs or []))
+    exec_cmd = f"{executable} --state {state.resolve()} maintain --apply" + (f" {watch_args}" if watch_args else "")
+
+    service_text = "\n".join([
+        "[Unit]",
+        "Description=Skill Drawer maintenance",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        f"ExecStart={exec_cmd}",
+        "",
+    ])
+    timer_text = "\n".join([
+        "[Unit]",
+        "Description=Run Skill Drawer maintenance periodically",
+        "",
+        "[Timer]",
+        f"OnCalendar={calendar}",
+        "Persistent=true",
+        "RandomizedDelaySec=15m",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+        "",
+    ])
+
+    unit_dir = Path.home() / ".config/systemd/user"
+    svc_path = unit_dir / f"{_UNIT_NAME}.service"
+    tmr_path = unit_dir / f"{_UNIT_NAME}.timer"
+
+    result = {
+        "unit": _UNIT_NAME,
+        "calendar": calendar,
+        "command": exec_cmd,
+        "service_path": str(svc_path),
+        "timer_path": str(tmr_path),
+        "installed": False,
+        "removed": False,
+        "service_unit": service_text,
+        "timer_unit": timer_text,
+    }
+
+    if remove:
+        subprocess.run(["systemctl", "--user", "disable", "--now", f"{_UNIT_NAME}.timer"], check=False, capture_output=True)
+        for p in (tmr_path, svc_path):
+            if p.exists():
+                p.unlink()
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, capture_output=True)
+        result["removed"] = True
+        return result
+
+    if install:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        svc_path.write_text(service_text, encoding="utf-8")
+        tmr_path.write_text(timer_text, encoding="utf-8")
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, capture_output=True, text=True)
+        subprocess.run(["systemctl", "--user", "enable", "--now", f"{_UNIT_NAME}.timer"], check=True, capture_output=True, text=True)
+        result["installed"] = True
+    return result

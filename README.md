@@ -1,0 +1,44 @@
+# Skill Drawer
+
+Keep a large local collection of agent procedures outside the model's permanent context. One small router handles explicit lookups. Optional turn-start hooks attach a relevant guide, or two for separate tasks. Long procedures stay in files until the agent reads the relevant branch.
+
+## Install
+
+Python 3.11+ on Linux. From this checkout:
+
+```sh
+uv tool install --editable .
+skill-drawer import ./skills                 # preview placement and conflicts
+skill-drawer import ./skills --apply         # install the bundled research guide
+skill-drawer export-router --install-harnesses
+skill-drawer resolve --no-mark-used -- research-engine
+printf '%s' 'Plan a literature review on forecast instability' | skill-drawer preflight --format json
+```
+
+The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Only the `skill-drawer/` subtree holds the drawer. Specify `--state DIR` before the command to use another parent. State is private; never commit it. The standalone command replaces `saved-sync skill`.
+
+**Optional Cortex integration:** install with `uv tool install --editable . --with-editable ../yt-cortex` instead for the reviewed knowledge index, admission-checked `from-report`, maintenance inbox and optional model-backed `--refine`. `saved-sync graph find` is the separate Cortex CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
+
+## Connect an agent
+
+Install only the router as a native skill. With OMP, copy `integrations/skill-drawer-preflight.ts` to `~/.omp/agent/extensions/` and `integrations/omp-rule.md` to `~/.omp/agent/rules/skill-drawer-navigation.md`. The extension uses `~/.local/bin/skill-drawer`, drops past notes when a new user turn starts, and times out after 1.5 seconds. For Antigravity, copy `integrations/agy-rule.md` to `~/.gemini/config/rules/skill-drawer-navigation.md` and merge this entry into `~/.gemini/config/hooks.json` (use the absolute executable path):
+
+```json
+{"skill-drawer-preflight":{"PreInvocation":[{"type":"command","command":"skill-drawer preflight --format agy-hook","timeout":2}]}}
+```
+
+Restart the harness after hook changes. The hooks read prompts locally and never execute bundled scripts. Only import reviewed folders: import copies the directory including symlink targets. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` requires exact manual lookup. Use `tags: ["trigger:literature review", "trigger:research gap"]` for broad skills to require a coherent group of terms. Names must be unique; a subcategory holds five skills and a domain six subcategories. Import skips existing entries. After editing managed files use `skill-drawer drawers --rebuild` and `skill-drawer graph build`.
+
+## Verify
+
+```sh
+python -m unittest
+python -m unittest cortex_integration           # with optional Cortex installed
+bun test ./test_skill_preflight_context.ts      # installed OMP extension
+python -m eval_skill_preflight --split research # after importing the bundled guide
+python -m eval_skill_preflight --split all      # requires the original curated local collection
+python -m eval_skill_navigation --manifest agent_scenarios.json
+python -m eval_skill_navigation --manifest agent_scenarios.json --case study-design/1 --no-preflight
+```
+
+The navigation evaluator launches real OMP sessions with Sol 6.2 medium and consumes quota. It reports derived evidence, not raw messages. The research cases use the bundled guide; other scenarios assume matching local guides. `--no-preflight` tests manual discovery, not injection. Missing skills, interrupted sessions and missing answer signals are not successes. Regex checks are evidence of specific answer content, not a general quality assessment.

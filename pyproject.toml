@@ -1,0 +1,17 @@
+[project]
+name = "skill-drawer"
+version = "0.1.0"
+description = "Local, bounded skill discovery and progressive disclosure for coding agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+skill-drawer = "skill_drawer.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["skill_drawer"]

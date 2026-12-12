@@ -1,0 +1,368 @@
+"""Command-line interface for the Skill Drawer."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import sqlite3
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+from .drawer import (
+    audit_skills,
+    create_skill_from_reports,
+    create_skill_from_scripts,
+    drawer_root,
+    export_router_skill,
+    find_overlaps,
+    find_skills,
+    import_skills,
+    list_drawers,
+    merge_skills,
+    optimize_skill,
+    prune_drawer,
+    rebuild_indexes,
+)
+from .graph import RELATIONS as SKILL_RELATIONS, SkillGraph, format_resolved_markdown
+from .maintain import configure_schedule, maintenance_history, run_maintenance
+from .preflight import INPUT_LIMIT, render_preflight
+
+
+@contextmanager
+def locked_state(path: Path, *, read_only: bool):
+    state = path.resolve()
+    if read_only:
+        yield state
+        return
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd = os.open(state / ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"another pipeline command is using {state}") from exc
+        yield state
+
+
+def _state() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ig-sync"
+
+
+def _source_id(value: str) -> str:
+    try:
+        from ig_sync import source_id
+        return source_id(value)
+    except ImportError as exc:
+        raise argparse.ArgumentTypeError(f"from-report requires a working Cortex installation ({exc})") from exc
+
+
+def _usage_run(state: Path, args: argparse.Namespace):
+    try:
+        from ig_sync import _usage_run as cortex_usage_run
+    except ImportError as exc:
+        raise RuntimeError(f"--refine requires a working Cortex installation ({exc})") from exc
+    return cortex_usage_run(state, args)
+
+
+def _reports(state: Path, ids: list[str]) -> list[dict]:
+    try:
+        from ig_sync import _reports as cortex_reports
+    except ImportError as exc:
+        raise RuntimeError(f"from-report requires a working Cortex installation ({exc})") from exc
+    return cortex_reports(state, ids)
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(
+        prog="skill-drawer",
+        description="Build, categorize, audit, optimize, merge, and prune skills in the Skill Drawer.",
+        epilog="Search existing knowledge with saved-sync graph find QUERY.",
+    )
+    parser.add_argument("--state", type=Path, default=_state(), metavar="DIR",
+                        help="private shared state (default: $XDG_STATE_HOME/ig-sync or ~/.local/state/ig-sync)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    sk_drawers = commands.add_parser("drawers", help="browse Tier 0 drawers or open one domain/subcategory index")
+    sk_drawers.add_argument("--domain", help="open only this domain drawer (e.g. ai-research, frontend, agent-ops)")
+    sk_drawers.add_argument("--subcategory", help="filter to one subcategory inside --domain")
+    sk_drawers.add_argument("--rebuild", action="store_true", help="rebuild DRAWERS.md, INDEX.md, and catalog.json")
+
+    sk_find = commands.add_parser("find", help="scoped search across drawer metadata without loading unrelated domains")
+    sk_find.add_argument("query")
+    sk_find.add_argument("--domain", help="restrict search to one domain drawer")
+    sk_find.add_argument("--subcategory", help="restrict search to one subcategory")
+    sk_find.add_argument("--limit", type=int, default=5, help="max matches to return (default: 5)")
+
+    sk_from_script = commands.add_parser("from-script", help="turn raw script(s) or notes into a lean categorized skill")
+    sk_from_script.add_argument("paths", nargs="+", type=Path, metavar="SCRIPT_PATH")
+    sk_from_script.add_argument("--name", required=True, metavar="SLUG", help="kebab-case skill slug")
+    sk_from_script.add_argument("--use-when", help="concrete trigger condition")
+    sk_from_script.add_argument("--not-for", help="explicit negative scope boundary")
+    sk_from_script.add_argument("--domain", help="override auto-classified domain drawer")
+    sk_from_script.add_argument("--subcategory", help="override auto-classified subcategory")
+    sk_from_script.add_argument("--invocation", choices=("model", "user"), default="model")
+    sk_from_script.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
+    sk_from_script.add_argument("--refine", action="store_true", help="refine skill prose using the configured model backend")
+    sk_from_script.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
+
+    sk_from_report = commands.add_parser("from-report", help="turn curated saved-sync report(s) into a categorized skill")
+    sk_from_report.add_argument("ids", nargs="+", type=_source_id, metavar="POST_ID")
+    sk_from_report.add_argument("--name", required=True, metavar="SLUG", help="kebab-case skill slug")
+    sk_from_report.add_argument("--use-when", help="concrete trigger condition")
+    sk_from_report.add_argument("--not-for", help="explicit negative scope boundary")
+    sk_from_report.add_argument("--domain", help="override auto-classified domain drawer")
+    sk_from_report.add_argument("--subcategory", help="override auto-classified subcategory")
+    sk_from_report.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
+    sk_from_report.add_argument("--refine", action="store_true", help="refine skill prose using the configured model backend")
+    sk_from_report.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
+
+    sk_import = commands.add_parser("import", help="classify existing flat skill directories into drawers (preview unless --apply)")
+    sk_import.add_argument("dirs", nargs="+", type=Path, metavar="SKILL_DIR")
+    sk_import.add_argument("--apply", action="store_true", help="copy classified skills into the managed Skill Drawer")
+
+    sk_audit = commands.add_parser("audit", help="score skills on token budget, triggers, boundaries, boilerplate, and drawer caps")
+    sk_audit.add_argument("dirs", nargs="*", type=Path, metavar="SKILL_DIR")
+
+    sk_overlaps = commands.add_parser("overlaps", help="detect overlapping/duplicate skills and prefix-family sprawl")
+    sk_overlaps.add_argument("dirs", nargs="*", type=Path, metavar="SKILL_DIR")
+    sk_overlaps.add_argument("--threshold", type=float, default=0.25, help="similarity threshold 0..1 (default: 0.25)")
+
+    sk_opt = commands.add_parser("optimize", help="compress a drawer skill by offloading long blocks/sections to references/ and scripts/")
+    sk_opt.add_argument("name", metavar="SLUG")
+    sk_opt.add_argument("--apply", action="store_true", help="write optimized SKILL.md and extracted files")
+    sk_opt.add_argument("--refine", action="store_true", help="also refine with configured model backend")
+
+    sk_merge = commands.add_parser("merge", help="consolidate two overlapping drawer skills into one canonical skill")
+    sk_merge.add_argument("first", metavar="SLUG_A")
+    sk_merge.add_argument("second", metavar="SLUG_B")
+    sk_merge.add_argument("--into", required=True, metavar="NEW_SLUG")
+    sk_merge.add_argument("--domain", help="target domain drawer")
+    sk_merge.add_argument("--subcategory", help="target subcategory")
+    sk_merge.add_argument("--apply", action="store_true", help="write merged skill and archive originals")
+
+    sk_prune = commands.add_parser("prune", help="preview or archive low-scoring or overflowing drawer skills")
+    sk_prune.add_argument("--max-per-subcategory", type=int, default=5)
+    sk_prune.add_argument("--min-score", type=int, default=55)
+    sk_prune.add_argument("--apply", action="store_true", help="move pruned skills into archive/")
+
+    sk_router = commands.add_parser("export-router", help="generate a single tiny Tier-0 router SKILL.md for agent harnesses")
+    sk_router.add_argument("--out", type=Path, metavar="DIR", help="output directory for skill-drawer/SKILL.md")
+    sk_router.add_argument("--install-harnesses", action="store_true",
+                           help="symlink skill-drawer into existing ~/.agents/skills, ~/.claude/skills, and ~/.codex/skills")
+
+    sk_resolve = commands.add_parser("resolve", help="single-call agent entrypoint: bounded 1-hop graph walk + hydrate only load_full skills")
+    sk_resolve.add_argument("task", metavar="TASK_OR_SLUG", help="use '-' to read the query from stdin")
+    sk_resolve.add_argument("--domain", help="scope entry to one domain (includes cross-domain bridges)")
+    sk_resolve.add_argument("--hops", type=int, default=1, help="neighbor hops 0..2 (default: 1)")
+    sk_resolve.add_argument("--max-nodes", type=int, default=4, help="max nodes returned 1..8 (default: 4)")
+    sk_resolve.add_argument("--budget", type=int, default=1_800, help="token cap for hydrated skills (default: 1800)")
+    sk_resolve.add_argument("--format", choices=("md", "json"), default="md", help="output format (default: md)")
+    sk_resolve.add_argument("--no-mark-used", action="store_true", help="do not increment use_count telemetry")
+
+    sk_preflight = commands.add_parser("preflight", help="read a prompt from stdin and attach only relevant saved work")
+    sk_preflight.add_argument("--format", choices=("md", "json", "agy-hook"), default="md")
+
+    sk_graph = commands.add_parser("graph", help="build, inspect, link, or walk the typed Skill Graph with bounded progressive disclosure")
+    sk_graphs = sk_graph.add_subparsers(dest="skill_graph_command", required=True)
+    sk_graphs.add_parser("build", help="sync skills, infer typed edges & cross-domain bridges into skill-graph.sqlite3")
+    sk_graphs.add_parser("stats", help="show Skill Graph node, bridge, and typed edge counts")
+    sk_walk = sk_graphs.add_parser("walk", help="bounded 1-hop progressive-disclosure traversal with token budget & conflict suppression")
+    sk_walk.add_argument("target", metavar="QUERY_OR_SLUG")
+    sk_walk.add_argument("--domain", help="scope entry to one domain (includes also_in cross-domain bridges)")
+    sk_walk.add_argument("--hops", type=int, default=1, help="neighbor hops 0..2 (default: 1)")
+    sk_walk.add_argument("--max-nodes", type=int, default=4, help="maximum nodes returned 1..8 (default: 4)")
+    sk_walk.add_argument("--token-budget", type=int, default=1_800, help="token cap for load_full skills (default: 1800)")
+    sk_walk.add_argument("--mark-used", action="store_true", help="increment use_count on returned full-load skills")
+    sk_link = sk_graphs.add_parser("link", help="add an explicit typed edge between two skills")
+    sk_link.add_argument("src", metavar="SRC_SLUG")
+    sk_link.add_argument("relation", choices=sorted(SKILL_RELATIONS))
+    sk_link.add_argument("dst", metavar="DST_SLUG")
+    sk_link.add_argument("--reason", default="", help="why this edge exists")
+    sk_unlink = sk_graphs.add_parser("unlink", help="remove an edge between two skills")
+    sk_unlink.add_argument("src", metavar="SRC_SLUG")
+    sk_unlink.add_argument("relation", choices=sorted(SKILL_RELATIONS))
+    sk_unlink.add_argument("dst", metavar="DST_SLUG")
+
+    sk_maintain = commands.add_parser("maintain", help="run periodic optimization, drift detection, and emit agent_tasks")
+    sk_maintain.add_argument("--apply", action="store_true", help="apply safe optimizations (rebuild graph, optimize bloat, archive superseded)")
+    sk_maintain.add_argument("--consolidate-sprawl", action="store_true", help="with --apply, consolidate >=3 same-prefix skills into 1 + references/")
+    sk_maintain.add_argument("--aggressive", action="store_true", help="with --apply, also archive overflowing/low-score skills")
+    sk_maintain.add_argument("--import-new", action="store_true", help="with --apply, import newly arrived skills from --watch-dir")
+    sk_maintain.add_argument("--watch-dir", action="append", type=Path, default=[], metavar="DIR",
+                             help="external skill directory to watch for new arrivals (saved on --apply)")
+    sk_maintain.add_argument("--stale-days", type=int, default=45, help="unused age threshold in days (default: 45)")
+    sk_maintain.add_argument("--max-per-subcategory", type=int, default=5)
+    sk_maintain.add_argument("--min-score", type=int, default=55)
+    sk_maintain.add_argument("--next-tasks", action="store_true", help="return only the compact agent_tasks array")
+    sk_maintain.add_argument("--history", action="store_true", help="show past maintenance run trend ledger")
+
+    sk_sched = commands.add_parser("schedule", help="preview, install, or remove a periodic systemd user timer for skill-drawer maintain")
+    sk_sched.add_argument("--calendar", default="Sun *-*-* 03:30:00", help="systemd OnCalendar schedule (default: weekly Sunday 03:30)")
+    sk_sched.add_argument("--watch-dir", action="append", type=Path, default=[], metavar="DIR")
+    sk_sched_act = sk_sched.add_mutually_exclusive_group()
+    sk_sched_act.add_argument("--install", action="store_true", help="write and enable ~/.config/systemd/user/skill-drawer-maintain.timer")
+    sk_sched_act.add_argument("--remove", action="store_true", help="disable and remove the user timer")
+
+    for sk_model_cmd in (sk_from_script, sk_from_report, sk_opt):
+        sk_model_cmd.add_argument("--model-backend", choices=("auto", "omp", "agy", "openai"), default="auto",
+                                  help="auto (OMP with agy gemini-4-neon/low fallback), omp, agy, or openai (default: auto)")
+        sk_model_cmd.add_argument("--usage-run", help="reuse one budget and usage ledger across CLI invocations")
+        sk_model_cmd.add_argument("--max-launches", type=int, default=8, help="model launches per run (default: 8)")
+        sk_model_cmd.add_argument("--max-tokens", type=int, default=80_000, help="metered tokens per run (default: 80000)")
+        sk_model_cmd.add_argument("--max-cost", type=float, default=0.5, help="estimated USD per run (default: 0.5)")
+    args = parser.parse_args(argv)
+    cmd = args.command
+    write = (
+        cmd in {"from-script", "from-report", "export-router"}
+        or (cmd == "drawers" and args.rebuild)
+        or (cmd == "resolve" and not args.no_mark_used)
+        or (cmd == "graph" and (
+            args.skill_graph_command in {"build", "link", "unlink"}
+            or (args.skill_graph_command == "walk" and args.mark_used)
+        ))
+        or (cmd == "maintain" and not args.history)
+        or (cmd == "schedule" and (args.install or args.remove))
+        or getattr(args, "apply", False)
+    )
+    try:
+        with locked_state(args.state, read_only=not write) as state:
+            if cmd == "drawers":
+                if args.rebuild:
+                    rebuild_indexes(state)
+                report = list_drawers(state, domain=args.domain, subcategory=args.subcategory)
+            elif cmd == "find":
+                report = find_skills(state, args.query, domain=args.domain, subcategory=args.subcategory, limit=args.limit)
+            elif cmd == "from-script":
+                run = _usage_run(state, args) if args.refine else None
+                report = create_skill_from_scripts(
+                    state, args.name, args.paths,
+                    use_when=args.use_when, not_for=args.not_for,
+                    domain=args.domain, subcategory=args.subcategory,
+                    invocation=args.invocation, refine=args.refine, force=args.force,
+                    existing_dirs=args.existing_skill_dir, run=run,
+                )
+                if report.get("created"):
+                    with SkillGraph(state) as sg:
+                        sg.sync()
+                if run:
+                    report["usage"] = run.summary()
+            elif cmd == "from-report":
+                run = _usage_run(state, args) if args.refine else None
+                report = create_skill_from_reports(
+                    state, args.name, _reports(state, args.ids),
+                    use_when=args.use_when, not_for=args.not_for,
+                    domain=args.domain, subcategory=args.subcategory,
+                    refine=args.refine, force=args.force,
+                    existing_dirs=args.existing_skill_dir, run=run,
+                )
+                if report.get("created"):
+                    with SkillGraph(state) as sg:
+                        sg.sync()
+                if run:
+                    report["usage"] = run.summary()
+            elif cmd == "import":
+                report = import_skills(state, args.dirs, apply=args.apply)
+                if args.apply:
+                    with SkillGraph(state) as sg:
+                        report["graph"] = sg.sync()
+            elif cmd == "audit":
+                roots = args.dirs or [drawer_root(state)]
+                report = audit_skills(roots)
+            elif cmd == "overlaps":
+                roots = args.dirs or [drawer_root(state)]
+                report = find_overlaps(roots, threshold=args.threshold)
+            elif cmd == "optimize":
+                run = _usage_run(state, args) if args.refine else None
+                report = optimize_skill(state, args.name, apply=args.apply, refine=args.refine, run=run)
+                if args.apply:
+                    with SkillGraph(state) as sg:
+                        sg.sync()
+                if run:
+                    report["usage"] = run.summary()
+            elif cmd == "merge":
+                report = merge_skills(
+                    state, args.first, args.second, into=args.into,
+                    domain=args.domain, subcategory=args.subcategory, apply=args.apply,
+                )
+                if args.apply:
+                    with SkillGraph(state) as sg:
+                        sg.sync()
+            elif cmd == "prune":
+                report = prune_drawer(
+                    state, max_per_subcategory=args.max_per_subcategory,
+                    min_score=args.min_score, apply=args.apply,
+                )
+                if args.apply:
+                    with SkillGraph(state) as sg:
+                        sg.sync()
+            elif cmd == "graph":
+                gcmd = args.skill_graph_command
+                if gcmd == "build":
+                    rebuild_indexes(state)
+                    with SkillGraph(state) as sg:
+                        report = sg.sync()
+                elif gcmd == "stats":
+                    with SkillGraph(state, read_only=True) as sg:
+                        report = sg.stats()
+                elif gcmd == "walk":
+                    with SkillGraph(state, read_only=not args.mark_used) as sg:
+                        report = sg.walk(
+                            args.target, domain=args.domain, hops=args.hops,
+                            max_nodes=args.max_nodes, token_budget=args.token_budget,
+                            mark_used=args.mark_used,
+                        )
+                elif gcmd == "link":
+                    with SkillGraph(state) as sg:
+                        report = sg.add_link(args.src, args.relation, args.dst, reason=args.reason)
+                else:
+                    with SkillGraph(state) as sg:
+                        report = sg.remove_link(args.src, args.relation, args.dst)
+            elif cmd == "preflight":
+                prompt = sys.stdin.read(INPUT_LIMIT + 1)
+                print(render_preflight(state, prompt if len(prompt) <= INPUT_LIMIT else "", args.format))
+                return 0
+            elif cmd == "resolve":
+                task = args.task
+                if task == "-":
+                    task = sys.stdin.read(1001)
+                    if len(task) > 1000:
+                        raise ValueError("stdin skill query must be at most 1000 characters")
+                    task = task.strip()
+                with SkillGraph(state, read_only=args.no_mark_used) as sg:
+                    resolved = sg.resolve(
+                        task, domain=args.domain, hops=args.hops,
+                        max_nodes=args.max_nodes, token_budget=args.budget,
+                        mark_used=not args.no_mark_used,
+                    )
+                if args.format == "md":
+                    print(format_resolved_markdown(resolved))
+                    return 0
+                report = resolved
+            elif cmd == "maintain":
+                if args.history:
+                    report = maintenance_history(state)
+                else:
+                    full = run_maintenance(
+                        state, apply=args.apply, aggressive=args.aggressive,
+                        consolidate_sprawl=args.consolidate_sprawl,
+                        import_new=args.import_new, watch_dirs=args.watch_dir,
+                        stale_days=args.stale_days, max_per_subcategory=args.max_per_subcategory,
+                        min_score=args.min_score,
+                    )
+                    report = {"agent_tasks": full["agent_tasks"], "actions_applied": full["actions_applied"]} if args.next_tasks else full
+            elif cmd == "schedule":
+                report = configure_schedule(
+                    state, calendar=args.calendar, watch_dirs=args.watch_dir,
+                    install=args.install, remove=args.remove,
+                )
+            else:
+                report = export_router_skill(state, out_dir=args.out, install_harnesses=args.install_harnesses)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        return 2
+    print(json.dumps(report, ensure_ascii=False))
+    return int(bool(report.get("failed") or report.get("usage", {}).get("stopped")))

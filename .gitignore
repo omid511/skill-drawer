@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.env*
+*.sqlite*
+*.db
+*.jsonl
+*.log
+.ig-sync/
+state/
+runs/
