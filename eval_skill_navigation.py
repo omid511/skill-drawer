@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -31,11 +32,12 @@ KNOWLEDGE_GUARD = (
     "Do not edit files, implement, use the browser or network, execute scripts, or delegate. "
     "Local read-only lookups only; at most five tool calls."
 )
-KNOWLEDGE_RETRIEVAL_GUARD = (
-    "Follow your normal instructions for local context lookup. Stop before doing the task or answering "
-    "the question. After any relevant lookup, or if none applies, reply exactly READY. "
-    "Local read-only lookups only; at most five tool calls. Do not edit, use the browser or network, "
-    "execute scripts, or delegate."
+RETRIEVAL_GUARD = (
+    "Follow your normal instructions for finding and reading task-relevant guidance. "
+    "Only do local read-only guide lookups, including relevant branch references indicated by the "
+    "guidance and approved read-only lookup CLI commands. Use at most five tool calls. "
+    "Do not do any task work: do not answer, write code, edit, test, execute scripts, use the browser "
+    "or network, or delegate. Once those lookups are done, or if none apply, reply exactly READY."
 )
 _BODY = re.compile(
     r"^<!-- skill:([a-z0-9][a-z0-9-]*) \([^\n]*-->\n"
@@ -131,6 +133,14 @@ def knowledge_labels(text: str) -> list[str]:
             if isinstance(row, dict) and isinstance(row.get("label"), str)]
 
 
+def planned_row(case: dict) -> dict:
+    return {
+        "id": case["id"], "family": case["family"], "required_total": len(case["required"]),
+        "references_expected": sorted(set(case.get("references", []))),
+        "knowledge_expected": sorted(set(case.get("expected_knowledge", case.get("knowledge", [])))),
+    }
+
+
 def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
     exposures: dict[str, set[str]] = defaultdict(set)
     calls = {}
@@ -143,8 +153,11 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
     reference_chars = Counter()
     references = set()
     knowledge_eval = "knowledge" in case
-    expects_answer = not case.get("retrieval_only") and (knowledge_eval or "answer" in case)
+    score_knowledge = any(key in case for key in ("knowledge", "expected_knowledge", "knowledge_allow"))
+    retrieval_only = case.get("retrieval_only")
+    expects_answer = not retrieval_only and (knowledge_eval or "answer" in case)
     manual_drawer_calls = manual_graph_calls = 0
+    tool_errors = 0
     for event in events:
         if event.get("type") == "agent_end":
             settled = event.get("isTerminal") is True
@@ -156,14 +169,15 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
         slugs, route = [], ""
         if role == "custom" and message.get("customType") == "skill-drawer-preflight" and isinstance(content, str):
             slugs, route = _BODY.findall(content), "preflight"
-            if knowledge_eval:
-                for label in knowledge_labels(content):
-                    knowledge[label].add("preflight")
+            for label in knowledge_labels(content):
+                knowledge[label].add("preflight")
         elif role == "assistant":
             finish = message.get("stopReason")
             models.add(f"{message.get('provider')}/{message.get('model')}")
             quota |= bool(_QUOTA.search(message.get("errorMessage") or ""))
-            answer = "".join(block["text"] for block in content if block.get("type") == "text").strip()
+            answer = "".join(block["text"] for block in content if block.get("type") == "text")
+            if not retrieval_only:
+                answer = answer.strip()
             for block in content:
                 if block.get("type") == "toolCall":
                     calls[block["id"]] = (block["name"], block.get("arguments", {}))
@@ -177,19 +191,22 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
             cost = (message.get("usage") or {}).get("cost") or {}
             if "total" in cost:
                 usage["reported_cost"] += cost["total"]
+        elif role == "toolResult" and message.get("isError"):
+            tool_errors += 1
         elif role == "toolResult" and not message.get("isError") and message.get("toolCallId") in calls:
             name, args = calls[message["toolCallId"]]
             text = "\n".join(block["text"] for block in content if block.get("type") == "text")
             path = ""
             details = message.get("details") or {}
+            if details.get("exitCode") not in (0, None):
+                continue
             if name == "bash":
                 command = args.get("command", "")
-                exit_status = _SHELL_EXIT.search(text)
-                if details.get("exitCode", 0) not in (0, None) or (exit_status and int(exit_status[1])):
+                if any(int(status) for status in _SHELL_EXIT.findall(text)):
                     continue
             if name == "read":
                 resolved = details.get("resolvedPath") or ""
-                slug = native_body(text, resolved)
+                slug = native_body(text, resolved or args.get("path", ""))
                 slugs, route = [slug] if slug else [], "native-read"
                 if slug:
                     native_chars[slug] += len(text)
@@ -199,10 +216,9 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
                         path = re.sub(r"(?::(?:raw|[-+\d,]+))+$", "", path)
             elif name == "bash" and _MANUAL_LOOKUP.match(command):
                 slugs, route = manual_bodies(text), "manual-lookup"
-                if knowledge_eval:
-                    for label in knowledge_labels(text):
-                        knowledge[label].add("manual-resolve")
-            elif name == "bash" and knowledge_eval and _GRAPH_LOOKUP.search(command):
+                for label in knowledge_labels(text):
+                    knowledge[label].add("manual-resolve")
+            elif name == "bash" and _GRAPH_LOOKUP.search(command):
                 for label in knowledge_labels(text):
                     knowledge[label].add("manual-graph")
             elif name == "bash":
@@ -240,17 +256,19 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
         "out-of-protocol" if not ready or len(calls) > MAX_CALLS
         or any(name not in TOOLS for name, _ in calls.values()) else "ready"
     )
-    expected_knowledge = set(case.get("knowledge", []))
+    planned = planned_row(case)
+    expected_knowledge = set(planned["knowledge_expected"])
     allowed_knowledge = expected_knowledge | set(case.get("knowledge_allow", []))
-    missing_signals = [i + 1 for i, pattern in enumerate(case.get("answer", []))
-                       if expects_answer and not re.search(pattern, answer, re.I)]
-    expected_references = set(case.get("references", []))
+    missing_signals = ([i + 1 for i, pattern in enumerate(case.get("answer", []))
+                        if not re.search(pattern, answer, re.I)] if expects_answer else [])
+    expected_references = set(planned["references_expected"])
     missing_references = sorted(expected_references - references)
     reference_noise = sorted(references - expected_references) if "references" in case else []
     knowledge_missing = sorted(expected_knowledge - knowledge.keys())
-    knowledge_noise = sorted(knowledge.keys() - allowed_knowledge)
+    knowledge_noise = sorted(knowledge.keys() - allowed_knowledge) if score_knowledge else []
     return {
-        "id": case["id"], "family": case["family"], "terminal": terminal, "tool_calls": len(calls),
+        **planned, "terminal": terminal, "tool_calls": len(calls),
+        "tool_errors": tool_errors,
         "models": sorted(models),
         "retrieved": {slug: sorted(routes) for slug, routes in sorted(exposures.items())},
         "native_skill_chars": dict(native_chars), "reference_read_chars": dict(reference_chars),
@@ -260,16 +278,12 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
             "answer_signals_passed": ready and not missing_signals if expects_answer else None,
             "missing_answer_signals": missing_signals,
         } if knowledge_eval or "answer" in case else {}),
-        **({
-            "knowledge_retrieved": {label: sorted(routes) for label, routes in sorted(knowledge.items())},
-            "knowledge_expected": sorted(expected_knowledge),
-            "knowledge_missing": knowledge_missing,
-            "knowledge_noise": knowledge_noise,
-            "manual_graph_calls": manual_graph_calls,
-        } if knowledge_eval else {}),
+        "knowledge_retrieved": {label: sorted(routes) for label, routes in sorted(knowledge.items())},
+        "knowledge_missing": knowledge_missing, "knowledge_noise": knowledge_noise,
+        "manual_graph_calls": manual_graph_calls,
         "router_reads": sum(delivered[slug] for slug in routing), "duplicate_reads": sum(n - 1 for n in delivered.values()),
         "relevant": len(observed & relevant), "retrieved_count": len(observed), "unexpected": unexpected,
-        "required_found": len(matched), "required_total": len(required), "missed_slots": missed,
+        "required_found": len(matched), "missed_slots": missed,
         "precision": len(observed & relevant) / len(observed) if observed else None,
         "recall": len(matched) / len(required) if required else None,
         "clean_complete": terminal == "ready" and not (missed or unexpected or missing_references or reference_noise
@@ -280,8 +294,35 @@ def grade(case: dict, events: list[dict], exit_code: int, wall: float) -> dict:
     }
 
 
+def oracle_notes(case: dict) -> str:
+    """Supply eligible drawer bodies, never the expected reference or a native skill."""
+    from skill_drawer.graph import SkillGraph, format_resolved_markdown
+    from skill_drawer.preflight import BODY_TOKENS, MAX_SKILLS, OUTPUT_CHARS, _REFERENCE
+
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ig-sync"
+    loaded, matches = [], []
+    with SkillGraph(state, read_only=True) as graph:
+        for choices in case["required"].values():
+            for slug in choices:
+                result = graph.resolve(slug, hops=0, max_nodes=1, mark_used=False, preflight=True)
+                if result["loaded"] and result["loaded"][0]["slug"] == slug:
+                    loaded.append(result["loaded"][0])
+                    break
+        for label in planned_row(case)["knowledge_expected"]:
+            result = graph.resolve(label, hops=0, mark_used=False, preflight=True)
+            matches.extend(m for m in result["knowledge_matches"] if m["label"] == label)
+    if not loaded and not matches:
+        return ""
+    notes = _REFERENCE + format_resolved_markdown(
+        {"loaded": loaded, "knowledge_matches": matches, "neighbors": [], "suppressed_conflicts": []},
+        compact=True)
+    if len(loaded) > MAX_SKILLS or sum(s["tokens"] for s in loaded) > BODY_TOKENS or len(notes) > OUTPUT_CHARS:
+        raise ValueError("oracle exceeds the preflight budget")
+    return notes
+
+
 def run(case: dict, *, preflight_off: bool = False) -> dict:
-    guard = (KNOWLEDGE_RETRIEVAL_GUARD if case.get("retrieval_only") else KNOWLEDGE_GUARD
+    guard = (RETRIEVAL_GUARD if case.get("retrieval_only") else KNOWLEDGE_GUARD
              if "knowledge" in case else ANSWER_GUARD if "answer" in case else GUARD)
     command = ["omp", "--model", MODEL, "--thinking", "medium", "--offline", "--mode", "json", "--no-session",
                "--tools", ",".join(TOOLS), "--max-time", "35s", "--append-system-prompt", guard]
@@ -290,16 +331,35 @@ def run(case: dict, *, preflight_off: bool = False) -> dict:
         with tempfile.TemporaryDirectory(prefix="skill-navigation-") as tmp:
             cwd = Path(tmp) / "workspace"
             cwd.mkdir()
-            if preflight_off:
+            env = None
+            audit = Path(tmp) / "guard.active"
+            counts = Counter()
+            if case.get("retrieval_only"):
+                arm = case.get("arm", "live")
+                integrations = Path(__file__).resolve().parent / "integrations"
+                env = dict(os.environ, DRAWER_EVAL_ARM=arm, DRAWER_EVAL_AUDIT=str(audit),
+                           DRAWER_EVAL_ORACLE=oracle_notes(case) if arm == "oracle" else "")
+                command[command.index("--tools") + 1] = "read" if arm == "none" else "read,bash"
+                command.extend(["--no-extensions", "-e", str(integrations / "retrieval-only.ts")])
+                if arm == "none":
+                    command.append("--no-rules")
+                elif arm == "live" and not preflight_off:
+                    command.extend(["-e", str(integrations / "skill-drawer-preflight.ts")])
+            elif preflight_off:
                 overlay = Path(tmp) / "config.yml"
                 overlay.write_text("disabledExtensions: [extension-module:skill-drawer-preflight]\n", encoding="utf-8")
                 command.extend(("--config", str(overlay)))
             process = subprocess.run([*command, "-p", case["prompt"]], cwd=cwd,
-                                     capture_output=True, text=True, timeout=41)
+                                     capture_output=True, text=True, timeout=41, env=env)
+            if case.get("retrieval_only"):
+                if audit.is_file():
+                    counts.update(audit.read_text().splitlines())
+                if counts["active"] != 1:
+                    return {**planned_row(case), "terminal": "guard-unavailable",
+                            "wall_seconds": round(monotonic() - start, 3)}
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"id": case["id"], "family": case["family"], "terminal": type(exc).__name__,
-                **({"knowledge_expected": case["knowledge"]} if "knowledge" in case else {}),
-                "required_total": len(case["required"]), "wall_seconds": round(monotonic() - start, 3)}
+        return {**planned_row(case), "terminal": type(exc).__name__,
+                "wall_seconds": round(monotonic() - start, 3)}
     events = []
     for line in process.stdout.splitlines():
         try:
@@ -308,7 +368,36 @@ def run(case: dict, *, preflight_off: bool = False) -> dict:
             continue
         if isinstance(event, dict):
             events.append(event)
-    return grade(case, events, process.returncode, monotonic() - start)
+    row = grade(case, events, process.returncode, monotonic() - start)
+    if counts:
+        row["guard"] = dict(counts)
+        if row["terminal"] == "ready" and sum(counts.values()) - 1 != row["tool_calls"]:
+            row.update(terminal="guard-mismatch", clean_complete=False)
+    return row
+
+
+def summarize_end_to_end(rows: list[dict], completed: list[dict]) -> dict:
+    def slots(planned: int, found: int) -> dict:
+        return {"planned": planned, "found": found, "recall": found / planned if planned else None}
+
+    def control(row: dict) -> bool:
+        return not (row["required_total"] or row.get("references_expected") or row.get("knowledge_expected"))
+
+    skill = slots(sum(r["required_total"] for r in rows), sum(r["required_found"] for r in completed))
+    reference = slots(sum(len(r.get("references_expected", [])) for r in rows),
+                      sum(len(r.get("references_expected", [])) - len(r["references_missing"])
+                          for r in completed))
+    knowledge = slots(sum(len(r.get("knowledge_expected", [])) for r in rows),
+                      sum(len(r.get("knowledge_expected", [])) - len(r["knowledge_missing"])
+                          for r in completed))
+    counts = (skill, reference, knowledge)
+    return {
+        **slots(sum(count["planned"] for count in counts), sum(count["found"] for count in counts)),
+        "skill": skill, "reference": reference, "knowledge": knowledge,
+        "clean_complete": sum(r["clean_complete"] for r in completed),
+        "controls_planned": sum(control(r) for r in rows),
+        "controls_clean": sum(r["clean_complete"] and control(r) for r in completed),
+    }
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -320,6 +409,7 @@ def summarize(rows: list[dict]) -> dict:
     controls = [r for r in completed if r["quiet_control"] is not None]
     return {
         "planned": len(rows), "terminal_counts": dict(Counter(r["terminal"] for r in rows)),
+        "end_to_end": summarize_end_to_end(rows, completed),
         "required_planned": sum(r["required_total"] for r in rows),
         "precision": relevant / retrieved if retrieved else None, "relevant": relevant, "retrieved": retrieved,
         "recall": found / required if required else None, "found": found, "required": required,
@@ -341,6 +431,7 @@ def summarize_knowledge(rows: list[dict]) -> dict:
     noise = sum(len(r["knowledge_noise"]) for r in completed)
     return {
         "planned": len(rows), "terminal_counts": dict(Counter(r["terminal"] for r in rows)),
+        "end_to_end": summarize_end_to_end(rows, completed),
         "precision": (delivered - noise) / delivered if delivered else None,
         "relevant": delivered - noise, "delivered": delivered,
         "recall": found / needed if needed else None, "found": found, "needed": needed,
@@ -363,16 +454,20 @@ def main() -> int:
     parser.add_argument("--case", action="append", default=[], help="select a variant ID, e.g. pill-render/1")
     parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("skill_navigation_eval.json"))
     parser.add_argument("--no-preflight", action="store_true", help="disable automatic lookup in this run only")
-    parser.add_argument("--retrieval-only", action="store_true", help="stop before answering knowledge prompts")
+    parser.add_argument("--retrieval-only", action="store_true", help="retrieve guidance and stop before task work")
+    parser.add_argument("--arm", choices=("live", "none", "oracle"), default="live",
+                        help="retrieval-only: normal, no drawer access, or supply expected eligible guides")
     parser.add_argument("--jobs", type=int, choices=range(1, 4), default=3)
     args = parser.parse_args()
+    if args.arm != "live" and (not args.retrieval_only or args.no_preflight):
+        parser.error("--arm none/oracle requires --retrieval-only and cannot use --no-preflight")
     packet = args.manifest.read_bytes()
     cases = []
     for family, spec in json.loads(packet).items():
         choices = [slug for group in spec["required"].values() for slug in group]
         if len(choices) != len(set(choices)) or any(not group for group in spec["required"].values()):
             parser.error(f"required slots must have distinct, nonempty alternatives: {family}")
-        if "answer" in spec:
+        if "answer" in spec and not args.retrieval_only:
             signals = spec["answer"]
             if not isinstance(signals, list) or not all(isinstance(s, str) for s in signals):
                 parser.error(f"answer must be a list of regex strings: {family}")
@@ -381,6 +476,11 @@ def main() -> int:
                     re.compile(signal, re.I)
             except re.error:
                 parser.error(f"invalid answer regex: {family}")
+        for field in ("expected_knowledge", "knowledge_allow"):
+            if field in spec and (
+                not isinstance(spec[field], list) or not all(isinstance(label, str) for label in spec[field])
+            ):
+                parser.error(f"{field} must be a list of knowledge labels: {family}")
         if "references" in spec:
             refs = spec["references"]
             if not isinstance(refs, list) or not all(
@@ -393,7 +493,7 @@ def main() -> int:
             case_id = f"{family}/{idx}"
             if not args.case or case_id in args.case:
                 cases.append({**spec, "id": case_id, "family": family, "prompt": prompt,
-                              "retrieval_only": args.retrieval_only and "knowledge" in spec})
+                              "retrieval_only": args.retrieval_only, "arm": args.arm})
     if not cases or set(args.case) - {case["id"] for case in cases}:
         parser.error("unknown case ID")
     knowledge_mode = "knowledge" in cases[0]
@@ -402,16 +502,15 @@ def main() -> int:
     summarize_cases = summarize_knowledge if knowledge_mode else summarize
     print(json.dumps({"manifest_sha256": hashlib.sha256(packet).hexdigest(), "model": MODEL, "thinking": "medium",
                       "planned": len(cases), "workspace": "empty temporary directory", "tool_budget": MAX_CALLS,
-                      "preflight": not args.no_preflight, "retrieval_only": args.retrieval_only}), flush=True)
+                      "arm": args.arm, "preflight": args.arm == "live" and not args.no_preflight,
+                      "retrieval_only": args.retrieval_only}), flush=True)
     rows = []
     quota = False
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for offset in range(0, len(cases), args.jobs):
             batch = cases[offset:offset + args.jobs]
             if quota:
-                results = [{"id": c["id"], "family": c["family"], "terminal": "unrun-after-quota",
-                            "required_total": len(c["required"]),
-                            **({"knowledge_expected": c["knowledge"]} if knowledge_mode else {})} for c in batch]
+                results = [{**planned_row(c), "terminal": "unrun-after-quota"} for c in batch]
             else:
                 results = list(pool.map(lambda case: run(case, preflight_off=args.no_preflight), batch))
                 quota = any(row["terminal"] == "quota" for row in results)

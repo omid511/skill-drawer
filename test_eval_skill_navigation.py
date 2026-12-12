@@ -1,6 +1,12 @@
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
-from eval_skill_navigation import MODEL, grade, summarize_knowledge
+from eval_skill_navigation import MODEL, grade, main, summarize, summarize_knowledge
 
 
 def event(role, content, **fields):
@@ -161,3 +167,85 @@ class SkillNavigationScoringTests(unittest.TestCase):
         self.assertEqual(row["references_retrieved"], [])
         self.assertEqual(row["references_missing"], [ref])
         self.assertFalse(row["clean_complete"])
+
+    def test_cli_retrieval_only_skips_answer_regex_but_keeps_reference(self):
+        ref = "design/references/method.md"
+        manifest = {"scenario": {"required": {}, "optional": [], "references": [ref],
+                                 "answer": ["["], "prompts": ["Design this."]}}
+        provider, model = MODEL.split("/", 1)
+        read = event("assistant", [call("r", "read", path=f"skill://{ref}")],
+                     provider=provider, model=model, stopReason="toolUse")
+        trace = [read, result("r", "Compare against a control."), *ready()]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            args = ["eval_skill_navigation", "--manifest", str(path), "--retrieval-only"]
+            with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output, patch(
+                "eval_skill_navigation.run", side_effect=lambda case, **_: grade(case, trace, 0, 1)
+            ):
+                self.assertEqual(main(), 0)
+        row = json.loads(output.getvalue().splitlines()[1])
+        self.assertIsNone(row["answer_signals_passed"])
+        self.assertEqual(row["references_retrieved"], [ref])
+        case = {**manifest["scenario"], "id": "scenario/1", "family": "scenario", "retrieval_only": True}
+        self.assertFalse(grade(case, [read, *ready()], 0, 1)["clean_complete"])
+        self.assertEqual(grade(case, [*trace[:2], *ready("READY\n")], 0, 1)["terminal"], "out-of-protocol")
+
+    def test_skill_and_knowledge_are_independent_requirements(self):
+        case = {"id": "mixed/1", "family": "mixed", "required": {"design": ["design"]}, "optional": [],
+                "expected_knowledge": ["Good"], "knowledge_allow": ["Related"]}
+        provider, model = MODEL.split("/", 1)
+        preflight = event("custom", "- **[technique] Related**", customType="skill-drawer-preflight")
+        drawer = event("assistant", [call("d", "bash", command="skill-drawer resolve -- x"),
+                                    call("g", "bash", command="saved-sync graph find x")],
+                       provider=provider, model=model, stopReason="toolUse")
+        skill = result("d", "<!-- skill:design (frontend/css, ~100 tok) -->\nUse the layout workflow.")
+        graph = result("g", '{"matches":[{"label":"Good"}]}')
+        row = grade(case, [preflight, drawer, skill, graph, *ready()], 0, 1)
+        self.assertTrue(row["clean_complete"])
+        self.assertEqual(row["knowledge_retrieved"], {"Good": ["manual-graph"], "Related": ["preflight"]})
+        failed = result("g", '{"matches":[{"label":"Good"}]}', details={"exitCode": 1})
+        for trace in ([preflight, drawer, skill], [preflight, drawer, skill, failed]):
+            missing = grade(case, [*trace, *ready()], 0, 1)
+            self.assertEqual(missing["knowledge_missing"], ["Good"])
+            self.assertFalse(missing["clean_complete"])
+        self.assertFalse(grade(case, [preflight, drawer, graph, *ready()], 0, 1)["clean_complete"])
+
+        unscored = {k: v for k, v in case.items() if k not in ("expected_knowledge", "knowledge_allow")}
+        row = grade(unscored, [preflight, drawer, skill, graph, *ready()], 0, 1)
+        self.assertTrue(row["clean_complete"])
+        self.assertIn("Good", row["knowledge_retrieved"])
+        allowed = grade({**unscored, "knowledge_allow": ["Related"]},
+                        [preflight, drawer, skill, graph, *ready()], 0, 1)
+        self.assertEqual(allowed["knowledge_noise"], ["Good"])
+        self.assertFalse(allowed["clean_complete"])
+
+    def test_end_to_end_uses_planned_denominators_and_clean_controls(self):
+        case = {"id": "mixed/1", "family": "mixed", "required": {"design": ["design"]}, "optional": [],
+                "references": ["design/references/method.md"], "expected_knowledge": ["Good"]}
+        control = {"id": "control/1", "family": "control", "required": {}, "optional": [],
+                   "expected_knowledge": []}
+        provider, model = MODEL.split("/", 1)
+        trace = [
+            event("custom", "<!-- skill:design (frontend/css, ~100 tok) -->\nUse the workflow.\n"
+                  "- **[technique] Good**", customType="skill-drawer-preflight"),
+            event("assistant", [call("r", "read", path="skill://design/references/method.md")],
+                  provider=provider, model=model, stopReason="toolUse"),
+            result("r", "Compare using a control."),
+        ]
+        noisy = event("custom", "- **[technique] Noise**", customType="skill-drawer-preflight")
+        rows = [grade(case, [*trace, *ready()], 0, 1), grade(case, [*trace, *ready()], 1, 1),
+                {"terminal": "TimeoutExpired", "required_total": 1,
+                 "references_expected": case["references"], "knowledge_expected": ["Good"]},
+                grade(control, ready(), 0, 1), grade(control, [noisy, *ready()], 0, 1),
+                grade(control, [], 1, 1)]
+        report = summarize(rows)
+        self.assertEqual(report["recall"], 1)
+        self.assertEqual(report["controls_quiet"], 2)
+        self.assertEqual(report["end_to_end"], {
+            "planned": 9, "found": 3, "recall": 1 / 3,
+            "skill": {"planned": 3, "found": 1, "recall": 1 / 3},
+            "reference": {"planned": 3, "found": 1, "recall": 1 / 3},
+            "knowledge": {"planned": 3, "found": 1, "recall": 1 / 3},
+            "clean_complete": 2, "controls_planned": 3, "controls_clean": 1,
+        })

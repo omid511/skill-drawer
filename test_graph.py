@@ -310,6 +310,19 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                 self.assertEqual([x["slug"] for x in partial["loaded"]], ["optical-padding"])
                 self.assertIn("saved knowledge lookup unavailable", warning.getvalue())
 
+    def test_compare_saved_options_keeps_procedure_but_name_lookup_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            _write_drawer_skill(state, "frontend", "ui-engineering", "layout-transitions",
+                                description="Compare React animation options for layout transitions.",
+                                body="Check motion preferences.", extra_fm='sources: ["local"]\n')
+            with SkillGraph(state) as graph:
+                graph.sync()
+            question = "Which saved React animation library handles layout transitions?"
+            self.assertEqual(preflight(state, question)["skills"], [])
+            self.assertEqual(preflight(state, question + " Compare the alternatives.")["skills"],
+                             ["layout-transitions"])
+
     def test_preflight_hydrates_distinct_tasks_without_expanding_single_task(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
@@ -332,6 +345,8 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                              f"Rewrite the manual in controlled technical English.\n{padding}")
             for prompt, expected in (
                 (compound, {"pill-offset", "technical-english"}),
+                ("Fix optical spacing for pill icons and rewrite the manual in controlled technical English.",
+                 {"pill-offset", "technical-english"}),
                 (long_compound, {"pill-offset", "technical-english"}),
                 (padding + "Fix optical spacing for a pill icon." + padding, {"pill-offset"}),
                 ((" " * INPUT_LIMIT) + compound, set()),

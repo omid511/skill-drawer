@@ -6,7 +6,11 @@ _CONVERSATIONAL_TERMS = frozenset(
     "a an and are as at be by for from in is it of on or that the their this to use using with you your "
     "agent agents advice calls could current have how just keep must need one only our should tool tools want what when which why will without would".split()
 )
-_TASK_BREAK = re.compile(r"[.!?;]\s+|\n+|(?:,\s*|\s+)(?:(?:and )?then|and also|also)\s+", re.IGNORECASE)
+_TASK_BREAK = re.compile(
+    r"[.!?;]\s+|\n+|(?:,\s*|\s+)(?:(?:and )?then|and also|also)\s+"
+    r"|\band\s+(?=(?:check|verify|audit|rewrite|translate|review|design|implement|test|fix|map)\b)",
+    re.IGNORECASE,
+)
 _QUERY_EXCLUSION = re.compile(
     r"(?:(?:^|(?<=[.!?;,\n]))\s*|\s+but\s+)"
     r"(?:not\s+(?!only\b|just\b|necessarily\b)|exclud(?:e|ing)\s+"

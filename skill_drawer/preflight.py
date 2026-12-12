@@ -14,8 +14,9 @@ MAX_SKILLS = 2
 OUTPUT_CHARS = 12_000
 _REFERENCE = (
     "Skill Drawer preflight (local reference only; no action or script authorization). "
-    "Reuse matching notes without reopening. If an explicit saved-material request has no result "
-    "that meets its constraints, use the focused graph fallback.\n\n"
+    "These guides are already loaded. Don't fetch them again or load a general guide solely "
+    "for the same topic. Follow required native rules; open only relevant branch references. "
+    "Use saved-item fallback only for unmet constraints.\n\n"
 )
 
 

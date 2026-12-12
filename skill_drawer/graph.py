@@ -55,6 +55,10 @@ _EXCLUSION_CLAUSES = re.compile(r"[,;]|\bor\b", re.IGNORECASE)
 _SAVED_LOOKUP = re.compile(r"\b(?:what|which|find|pull|look up|retrieve)\b", re.I)
 _SAVED_ARTIFACT = re.compile(r"\b(?:tools?|projects?|components?|library|libraries|kits?|collections?|records?)\b", re.I)
 _SAVED_CUE = re.compile(r"\b(?:saved|saves|bookmarked)\b", re.I)
+_PROCEDURE = re.compile(
+    r"\b(?:compare|evaluate|choose between|weigh|integrate|implement|configure|walk me through|"
+    r"how (?:to|(?:do|can|should|would) (?:we|i|you)))\b", re.I,
+)
 _TASK_ASIDE = re.compile(
     r"^there (?:is|are) no\b|\b(?:i|we) (?:may|might|could)\b.*\blater\b", re.IGNORECASE,
 )
@@ -467,8 +471,10 @@ class SkillGraph:
         def rank(query: str) -> list[tuple[float, str, set[str]]]:
             if curated_only:
                 query = _QUERY_EXCLUSION.sub(" ", query)
-                if _SAVED_CUE.search(query) and _SAVED_LOOKUP.search(query) and _SAVED_ARTIFACT.search(query):
-                    return []  # A saved-item lookup calls for the item, not an implementation guide.
+                # Naming a saved item needs only knowledge; choosing or using it can need both.
+                if (_SAVED_CUE.search(query) and _SAVED_LOOKUP.search(query)
+                        and _SAVED_ARTIFACT.search(query) and not _PROCEDURE.search(query)):
+                    return []
             # Taxonomy tags can boost a match, but can't identify the task on their own.
             scope = _scope_terms(query) if curated_only else set()
             distinct = _terms(query.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS

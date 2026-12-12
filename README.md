@@ -37,8 +37,9 @@ python -m unittest cortex_integration           # with optional Cortex installed
 bun test ./test_skill_preflight_context.ts      # installed OMP extension
 python -m eval_skill_preflight --split research # after importing the bundled guide
 python -m eval_skill_preflight --split all      # requires the original curated local collection
-python -m eval_skill_navigation --manifest agent_scenarios.json
-python -m eval_skill_navigation --manifest agent_scenarios.json --case study-design/1 --no-preflight
+python -m eval_skill_navigation --manifest retrieval_scenarios.json --retrieval-only
 ```
+
+`--retrieval-only` restricts fresh sessions to local guide reads and literal read-only drawer/graph queries, then requires `READY` rather than an answer. Don't install `integrations/retrieval-only.ts` as a normal hook. Use `--arm none` for native reads without the drawer or `--arm oracle` to inject the expected eligible guides and saved items, not the references. Run the oracle with the optional Cortex environment for saved items. `summary.end_to_end` keeps invalid sessions in the denominator. A clean case requires all expected guides, branch references and specified knowledge, without unexpected guides. This measures delivery, not task performance.
 
 The navigation evaluator launches real OMP sessions with Sol 6.2 medium and consumes quota. It reports derived evidence, not raw messages. The research cases use the bundled guide; other scenarios assume matching local guides. `--no-preflight` tests manual discovery, not injection. Missing skills, interrupted sessions and missing answer signals are not successes. Regex checks are evidence of specific answer content, not a general quality assessment.
