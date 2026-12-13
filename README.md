@@ -29,6 +29,13 @@ Install only the router as a native skill. With OMP, copy `integrations/skill-dr
 
 Restart the harness after hook changes. The hooks read prompts locally and never execute bundled scripts. Only import reviewed folders: import copies the directory including symlink targets. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` requires exact manual lookup. Use `tags: ["trigger:literature review", "trigger:research gap"]` for broad skills to require a coherent group of terms. Names must be unique; a subcategory holds five skills and a domain six subcategories. Import skips existing entries. After editing managed files use `skill-drawer drawers --rebuild` and `skill-drawer graph build`.
 
+## Create and maintain guides
+
+- For a reviewed GitHub checkout, select its relevant README, scripts or notes: `skill-drawer from-script README.md tools/check.py --name audit-exports --use-when 'checking exported row counts' --not-for 'modifying production records'`. No scripts run. Check the cited lines; static cues are excerpts, not a complete analysis. The bundle retains original files. Use `import` for an existing skill folder.
+- For Instagram and YouTube, review findings in Cortex first. Use `skill-drawer from-report POST_ID ... --name SLUG --use-when 'specific task'`. Only current skill admissions qualify. Project-only results stay references. Repeated instructions share one step; citations, review decisions and gaps stay in `references/sources.md`. Required long steps link to their exact text.
+- `--refine` returns proposed prose for review rather than replacing source instructions. `--force` archives the previous bundle under `skill-drawer/archive/` before replacing it. Include all contributing sources and reconcile local edits first.
+- Preview `skill-drawer maintain --watch-dir DIR`. It records a digest and queues changed approvals, missing evidence and upstream edits, including reference changes. `--apply` remembers the directory, archives superseded guides and compresses eligible material. `--import-new` does not replace existing guides. Reconcile changed bundles manually; matching copies clear the alert. `--consolidate-sprawl` requires matching procedures without protected links or assets. Review unresolved size warnings rather than cutting required steps.
+
 ### Conditional specialists
 
 “Build a landing page” loads design guidance, not an experiment or a component catalog. “Build a landing page with scroll transitions” can load both design and motion. To offer a specialist without loading it by default, add a condition to the parent's frontmatter:

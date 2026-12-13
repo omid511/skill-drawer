@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -23,26 +24,28 @@ from .drawer import (
     rebuild_indexes,
 )
 from .graph import SkillGraph
+from .reports import changes, snapshot, stored_snapshots
 
 _UNIT_NAME = "skill-drawer-maintain"
 
 
 def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
-    """Find newly admitted for_skill=True reports not yet covered by any active skill, plus drift hits."""
-    covered_posts: set[str] = set()
-    for sk in active_skills:
-        for src in json.loads(sk["sources_json"]):
-            covered_posts.add(str(src))
-
+    """Compare reviewed findings, not just post IDs, with the installed evidence."""
     posts_dir = state / "posts"
-    new_candidates = []
-    drift_candidates = []
-    if not posts_dir.is_dir():
-        return {"new_skill_candidates": [], "drift_candidates": []}
+    new_candidates, drift_candidates, errors = [], [], []
+    result = {"new_skill_candidates": new_candidates, "drift_candidates": drift_candidates, "errors": errors}
+    covered = {}
+    for sk in active_skills:
+        stored = stored_snapshots(Path(sk["path"]))
+        for src in json.loads(sk["sources_json"]):
+            if src in stored or (src not in {"", ".."} and Path(src).name == src and (posts_dir / src / "report.json").is_file()):
+                covered.setdefault(src, []).append((sk["slug"], stored.get(src)))
+    if not posts_dir.is_dir() and not covered:
+        return result
     try:
-        from ig_graph import admitted_report
+        import ig_graph
     except ImportError:
-        return {"new_skill_candidates": [], "drift_candidates": [], "unavailable": "yt-cortex not installed"}
+        return {**result, "unavailable": "yt-cortex not installed"}
 
     skill_terms = [
         (sk["slug"], sk["domain"], sk["subcategory"], _terms(sk["slug"] + " " + sk["description"]))
@@ -50,26 +53,30 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
     ]
 
     for report_path in sorted(posts_dir.glob("*/report.json")):
-        if report_path.is_symlink() or not report_path.is_file():
+        post_id = report_path.parent.name
+        if report_path.is_symlink() or report_path.parent.is_symlink() or not report_path.is_file():
+            errors.append({"post_id": post_id, "reason": "not a regular local report"})
             continue
         try:
             raw = json.loads(report_path.read_text(encoding="utf-8"))
-            if not raw.get("admissions"):
+            if raw["id"] != post_id:
+                raise ValueError("report ID does not match directory")
+            if not raw.get("admissions") and post_id not in covered:
                 continue
-            curated = admitted_report(raw, for_skill=True)
-        except Exception:
+            current = snapshot(raw)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            errors.append({"post_id": post_id, "reason": type(exc).__name__})
             continue
-        items = curated["analysis"].get("items", [])
-        insights = curated["analysis"].get("insights", [])
-        if not items and not insights:
+        if owners := covered.pop(post_id, []):
+            for slug, previous in owners:
+                if reason := changes(previous, current):
+                    drift_candidates.append({"post_id": post_id, "closest_skill": slug, "reason": reason})
             continue
-        post_id = curated["id"]
-        if post_id in covered_posts:
+        techniques = [r for r in current["findings"] if r["kind"] == "technique"]
+        if not techniques:
             continue
-
-        titles = [i["name"] for i in items] + [ins["title"] for ins in insights]
-        blob = " ".join(titles + [i["useful_for"] for i in items] + [ins["instruction"] for ins in insights])
-        b_terms = _terms(blob)
+        titles = [r["title"] for r in techniques]
+        b_terms = _terms(" ".join(titles + [r["detail"] for r in techniques]))
 
         best_overlap = (0.0, None)
         for slug, dom, sub, st in skill_terms:
@@ -79,21 +86,39 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
 
         entry = {
             "post_id": post_id,
-            "title": curated.get("title") or titles[0],
+            "title": raw.get("title") or titles[0],
             "findings": titles[:4],
             "closest_skill": best_overlap[1],
             "similarity": best_overlap[0],
-            "command": f"skill-drawer from-report {post_id} --name <slug>",
         }
         if best_overlap[0] >= 0.22 and best_overlap[1]:
+            entry["reason"] = "related procedure; review for extension"
             drift_candidates.append(entry)
         else:
+            entry["command"] = f"skill-drawer from-report {post_id} --name <slug>"
             new_candidates.append(entry)
 
-    return {
-        "new_skill_candidates": new_candidates[:20],
-        "drift_candidates": drift_candidates[:20],
-    }
+    for post_id, owners in covered.items():
+        for slug, _ in owners:
+            drift_candidates.append({"post_id": post_id, "closest_skill": slug, "reason": "source unavailable"})
+    return result
+
+
+def _bundle_digest(directory: Path, raw: str, domain: str, subcategory: str, slug: str) -> str:
+    # Import adds placement fields; compare the effective guides, not YAML layout.
+    meta, body = _parse_frontmatter(raw)
+    meta.setdefault("name", slug)
+    meta.update(domain=domain, subcategory=subcategory)
+    digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    digest.update(body.lstrip("\n").encode())
+    for path in sorted(directory.rglob("*")):
+        if path == directory / "SKILL.md" or "__pycache__" in path.parts or path.is_symlink():
+            continue
+        if path.is_file():
+            digest.update(str(path.relative_to(directory)).encode() + b"\0")
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
 
 
 def _scan_watched_dirs(
@@ -115,7 +140,7 @@ def _scan_watched_dirs(
         real_parent = rec.path.parent.resolve()
         if rec.slug == "skill-drawer" or real_parent == root or root in real_parent.parents:
             continue
-        current_upstream[rec.slug] = rec.sha256
+        current_upstream[rec.slug] = _bundle_digest(real_parent, rec.raw, rec.domain, rec.subcategory, rec.slug)
         if rec.slug in archived_slugs:
             continue
         existing = active_by_slug.get(rec.slug)
@@ -127,7 +152,12 @@ def _scan_watched_dirs(
                 "suggested_location": f"{rec.domain}/{rec.subcategory}",
                 "source": str(rec.path.parent),
             })
-        elif rec.slug in seen_upstream and seen_upstream[rec.slug] != rec.sha256:
+        elif seen_upstream.get(rec.slug) != current_upstream[rec.slug]:
+            installed = Path(existing["path"])
+            if current_upstream[rec.slug] == _bundle_digest(
+                installed.parent, installed.read_text(encoding="utf-8"), existing["domain"], existing["subcategory"], rec.slug
+            ):
+                continue
             arrivals.append({
                 "slug": rec.slug,
                 "status": "modified",
@@ -196,19 +226,28 @@ def _consolidate_sprawl_family(state: Path, prefix: str, slugs: list[str], activ
     # Stage member contents before moving originals
     staged_refs: dict[str, str] = {}
     routes: list[str] = []
+    procedures = set()
     for m in members:
         p = Path(m["path"])
         # Never strand scripts, references or other assets in the archive.
         if not p.is_file() or any(child != p for child in p.parent.iterdir()):
             return None
-        _, body = _parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+        raw = p.read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(raw)
+        procedures.add("\n".join(line for line in body.splitlines() if not line.startswith("# ")).strip())
+        if set(meta) - {"name", "description", "domain", "subcategory", "invocation", "tags", "sources"}:
+            return None
         sub_name = m["slug"].removeprefix(f"{prefix}-") if m["slug"] != prefix else "core"
         ref_file = f"{sub_name}.md"
         if ref_file in staged_refs:
             return None
-        staged_refs[ref_file] = body.strip() + "\n"
-        short_desc = " ".join(m["description"].split())[:130] or sub_name
+        staged_refs[ref_file] = raw
+        short_desc = " ".join(m["description"].split()) or sub_name
         routes.append(f"- **`{sub_name}`** (`references/{ref_file}`) — {short_desc}")
+
+    # A shared prefix is not evidence that the procedures are interchangeable.
+    if len(procedures) != 1 or not next(iter(procedures)):
+        return None
 
     arch.mkdir(parents=True, mode=0o700, exist_ok=True)
     for m in members:
@@ -288,16 +327,19 @@ def run_maintenance(
         archived_slugs = {r[0] for r in graph.db.execute("SELECT slug FROM skills WHERE status='archived'")}
         active_by_slug = {r["slug"]: r for r in active_rows}
         pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
+        protected = {slug for edge in graph.db.execute(
+            "SELECT src, dst FROM edges WHERE origin != 'inferred'"
+        ) for slug in edge}
 
-    inbox = _scan_knowledge_inbox(state, active_rows)
     seen_upstream = dict(cfg.get("upstream_hashes", {}))
     watch_arrivals, current_upstream = _scan_watched_dirs(
         state, effective_watch, active_by_slug, archived_slugs, seen_upstream
     )
+    # Observing an edit is not acceptance. Keep it pending until reviewed.
     if apply and current_upstream:
-        # Record upstream hashes for all skills already present (or archived) in the drawer
+        pending = {a["slug"] for a in watch_arrivals if a["status"] == "modified"}
         for slug, h in current_upstream.items():
-            if slug in active_by_slug or slug in archived_slugs or import_new:
+            if slug not in pending and (slug in active_by_slug or import_new):
                 seen_upstream[slug] = h
         cfg["upstream_hashes"] = seen_upstream
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -359,6 +401,8 @@ def run_maintenance(
         # 2c-bis. Optional safe prefix-sprawl consolidation (archives originals cleanly)
         if consolidate_sprawl and pathologies["sprawl_families"]:
             for fam in pathologies["sprawl_families"]:
+                if protected.intersection(fam["skills"]):
+                    continue
                 done = _consolidate_sprawl_family(state, fam["prefix"], fam["skills"], active_by_slug)
                 if done:
                     actions_applied.append({
@@ -381,9 +425,10 @@ def run_maintenance(
 
     # Step 3: Re-sync graph after actions and build concise human review queue
     with SkillGraph(state) as graph:
-        after = graph.stats() if apply else before
+        after = graph.sync() if apply else before
         if apply:
-            after = graph.sync()
+            active_rows = [dict(r) for r in graph.db.execute("SELECT * FROM skills WHERE status='active'")]
+        inbox = _scan_knowledge_inbox(state, active_rows)
         post_pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
 
         # Build prioritized review queue for remaining structural issues
@@ -395,12 +440,10 @@ def run_maintenance(
                 "command": "skill-drawer maintain --apply",
             })
         for cluster in post_pathologies["overlap_clusters"]:
-            a, b = cluster["skills"][0], cluster["skills"][1]
             pending_queue.append({
                 "priority": "high" if cluster["max_similarity"] >= 0.45 else "medium",
                 "kind": "overlap_cluster",
                 "summary": f"Overlapping cluster ({cluster['max_similarity']}): {', '.join(cluster['skills'])} ({cluster['recommended_action']}).",
-                "command": f"skill-drawer merge {a} {b} --into <canonical-slug> --apply",
             })
         for fam in post_pathologies["sprawl_families"]:
             pending_queue.append({
@@ -413,42 +456,48 @@ def run_maintenance(
                 "priority": "medium",
                 "kind": "subcategory_overflow",
                 "summary": f"`{ov['domain']}/{ov['subcategory']}` has {ov['count']}/{ov['limit']} skills.",
-                "command": f"skill-drawer prune --max-per-subcategory {ov['limit']} --apply",
+                "command": f"skill-drawer prune --max-per-subcategory {ov['limit']}",
             })
         for item in post_pathologies["bloated"]:
-            if not apply:
-                pending_queue.append({
-                    "priority": "medium",
-                    "kind": "bloated_skill",
-                    "summary": f"`{item['slug']}` is {item['lines']} lines / ~{item['tokens']} tok (score {item['health_score']}).",
-                    "command": f"skill-drawer optimize {item['slug']} --apply",
-                })
+            pending_queue.append({
+                "priority": "medium",
+                "kind": "bloated_skill",
+                "summary": f"`{item['slug']}` is {item['lines']} lines / ~{item['tokens']} tok (score {item['health_score']}). Review required content.",
+                "command": f"skill-drawer optimize {item['slug']}",
+            })
         for item in post_pathologies["stale_unused"]:
             pending_queue.append({
                 "priority": "low",
                 "kind": "stale_unused",
                 "summary": f"`{item['slug']}` unused for {item['age_days']}d (score {item['health_score']}).",
-                "command": "skill-drawer prune --apply",
+                "command": "skill-drawer prune",
             })
+        if inbox.get("unavailable") or inbox["errors"]:
+            pending_queue.append({"priority": "high", "kind": "inbox_incomplete",
+                                  "summary": inbox.get("unavailable") or f"{len(inbox['errors'])} unreadable report(s); see inbox.errors."})
         for drift in inbox["drift_candidates"]:
             pending_queue.append({
-                "priority": "medium",
+                "priority": "high",
                 "kind": "knowledge_drift",
-                "summary": f"New admitted report `{drift['post_id']}` ({drift['title']}) overlaps `{drift['closest_skill']}` ({drift['similarity']}).",
-                "command": drift["command"],
+                "summary": f"Review `{drift['closest_skill']}` against `{drift['post_id']}`: {drift['reason']}.",
             })
-        for cand in inbox["new_skill_candidates"][:5]:
+        for cand in inbox["new_skill_candidates"]:
             pending_queue.append({
                 "priority": "low",
                 "kind": "new_knowledge_inbox",
                 "summary": f"Admitted report `{cand['post_id']}` ({cand['title']}) has no drawer skill yet.",
                 "command": cand["command"],
             })
-        if watch_arrivals and not (apply and import_new):
+        for arrival in watch_arrivals:
+            if arrival["status"] == "modified":
+                pending_queue.append({"priority": "medium", "kind": "upstream_modified",
+                                      "summary": f"Compare `{arrival['slug']}` with `{arrival['source']}`; local files were preserved."})
+        new_count = sum(a["status"] == "new" for a in watch_arrivals)
+        if new_count and not (apply and import_new):
             pending_queue.append({
                 "priority": "low",
                 "kind": "watched_dir_arrivals",
-                "summary": f"{len(watch_arrivals)} new/modified skill(s) detected in watched directories.",
+                "summary": f"{new_count} new skill(s) detected in watched directories.",
                 "command": "skill-drawer maintain --apply --import-new",
             })
 
@@ -474,7 +523,7 @@ def run_maintenance(
         "agent_tasks": pending_queue,
         "pending_queue": pending_queue,
         "inbox": inbox,
-        "watch_arrivals": watch_arrivals[:20],
+        "watch_arrivals": watch_arrivals,
         "pathologies": post_pathologies,
     }
     digest_path = _write_maintenance_digest(root, report)

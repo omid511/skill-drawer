@@ -46,6 +46,63 @@ class CortexIntegrationTests(unittest.TestCase):
             preview = run_maintenance(state, apply=False)
             self.assertEqual(len(preview["inbox"]["new_skill_candidates"]), 1)
 
+            made = create_skill_from_reports(state, "prompt-cache-eval", [rep],
+                                              use_when="measuring prompt cache hit ratio on golden eval sets")
+            self.assertTrue(made["created"])
+            self.assertFalse(run_maintenance(state)["inbox"]["drift_candidates"])
+            self.assertEqual(preflight(state, "Measure prompt cache hit ratio on golden eval sets")["skills"],
+                             ["prompt-cache-eval"])
+            self.assertFalse(preflight(state, "Design a golden wedding invitation")["skills"])
+            report_path = post_dir / "report.json"
+            original = Path(made["skill"]).read_bytes()
+            rep["analysis"]["insights"].append({
+                "title": "Exclude retries", "instruction": "Do not count retry attempts.",
+                "evidence": {"source": "caption", "quote": "exclude retries", "frame": None},
+            })
+            rep = select_finding(rep, "t2", "Avoid double counting.", for_skill=True)
+            report_path.write_text(json.dumps(rep))
+            drift = run_maintenance(state, apply=True)["inbox"]
+            self.assertEqual(drift["drift_candidates"][0]["reason"], "added: t2")
+            self.assertEqual(drift["new_skill_candidates"], [])
+            rep["admissions"] = {}
+            report_path.write_text(json.dumps(rep))
+            self.assertIn("withdrawn", run_maintenance(state)["inbox"]["drift_candidates"][0]["reason"])
+            report_path.unlink()
+            self.assertEqual(run_maintenance(state)["inbox"]["drift_candidates"][0]["reason"], "source unavailable")
+            self.assertEqual(Path(made["skill"]).read_bytes(), original)
+
+    def test_long_workflow_keeps_exact_steps_and_sparse_citations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            reports = []
+            for i in range(8):
+                entry = {"title": f"Check partition {i}", "instruction": f"Never skip partition {i}. " + "Data example. " * 70,
+                         "evidence": {"source": "frame", "quote": f"partition {i}", "frame": i + 1}}
+                report = {"id": f"video{i}", "url": f"https://www.instagram.com/reel/video{i}/", "kind": "video",
+                          "analysis": {"items": [], "insights": [dict(entry, instruction="Unapproved advice."), entry],
+                                       "gaps": ["Version unknown."]}, "links": []}
+                reports.append(select_finding(report, "t2", "Required partition check.", for_skill=True))
+            reports.append(dict(reports[0], id="corroboration"))
+            created = create_skill_from_reports(state, "partition-checks", reports + [reports[0]])
+            guide = Path(created["skill"])
+            self.assertLessEqual(created["skill_md_tokens"], 1200)
+            self.assertEqual(created["unique_steps"], 8)
+            text = guide.read_text()
+            for step in (guide.parent / "references").glob("step-*.md"):
+                self.assertIn("references/" + step.name, text)
+                text += step.read_text()
+            for report in reports:
+                self.assertEqual(text.count(report["analysis"]["insights"][1]["instruction"]), 1)
+            self.assertNotIn("Unapproved advice", text)
+            evidence = json.loads(Path(created["reference"]).read_text().split("```json\n")[1].split("\n```")[0])
+            self.assertEqual([(r["source_id"], r["finding_id"], r["fingerprint"], r["evidence"]) for r in evidence["findings"]],
+                             [(r["id"], "t2", r["admissions"]["t2"]["fingerprint"], r["analysis"]["insights"][1]["evidence"])
+                              for r in reports])
+            self.assertEqual(evidence["sources"][0]["gaps"], ["Version unknown."])
+            duplicate = create_skill_from_reports(state, "unrelated-slug", [reports[0]], use_when="checking a data segment")
+            self.assertTrue(duplicate["blocked_by_overlap"])
+            self.assertEqual(duplicate["overlaps"][0]["slug"], "partition-checks")
+
     def test_resolve_surfaces_knowledge_graph_matches(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
@@ -179,16 +236,31 @@ class CortexIntegrationTests(unittest.TestCase):
                 "admissions": {},
             }
             fake_report = select_finding(fake_report, "p1", "Useful tool", for_skill=True)
+            knowledge = create_skill_from_reports(state, "project-only", [fake_report])
+            self.assertTrue(knowledge["reference_only"])
+            self.assertFalse(knowledge["created"])
             fake_report = select_finding(fake_report, "t1", "Useful technique", for_skill=True)
 
             res = create_skill_from_reports(
                 state,
                 "mapping-codebases-with-floorplan",
                 [fake_report],
-                use_when="orienting inside an unfamiliar codebase with a local static map",
+                use_when="orienting inside an unfamiliar codebase with a local map",
+                not_for="financial data",
             )
             self.assertTrue(res["created"])
             self.assertEqual(res["location"], "agent-ops/codebase-mapping/mapping-codebases-with-floorplan")
             self.assertTrue(Path(res["skill"]).is_file())
             self.assertTrue(Path(res["reference"]).is_file())
             self.assertGreaterEqual(res["audit_score"], 90)
+            guide = Path(res["skill"])
+            self.assertIn("Scan files deterministically", guide.read_text())
+            self.assertIn("references/projects.md", guide.read_text())
+            self.assertIn("https://github.com/haydenschmitty/floorplan",
+                          (guide.parent / "references/projects.md").read_text())
+            with SkillGraph(state) as graph:
+                graph.sync()
+            title = fake_report["analysis"]["insights"][0]["title"]
+            self.assertEqual(preflight(state, title)["skills"], ["mapping-codebases-with-floorplan"])
+            for query in ("Run a static scan", title + " for financial data"):
+                self.assertEqual(preflight(state, query)["skills"], [])

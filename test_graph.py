@@ -134,7 +134,7 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                 extra_fm="supersedes: [\"old-mapper\"]\n",
             )
             # Bloated skill with Prerequisites + long Examples section
-            _write_drawer_skill(
+            profiler = _write_drawer_skill(
                 state, "backend", "debugging-perf", "bloated-profiler",
                 description="Profile backend latency.",
                 body=(
@@ -143,6 +143,7 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                     "## Examples\n\n" + ("Detailed profiling trace example line.\n" * 60)
                 ),
             )
+            original = profiler.read_text()
 
             # Add a watched external directory with 1 new skill
             watch_dir = root / "external-skills"
@@ -168,7 +169,12 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             self.assertIn("optimize", actions)
             self.assertEqual(applied["after"]["active_skills"], 2)  # old-mapper archived!
             self.assertLess(applied["after"]["total_tokens"], applied["before"]["total_tokens"])
-            self.assertGreater(applied["after"]["avg_health_score"], applied["before"]["avg_health_score"])
+            compact = profiler.read_text()
+            self.assertLess(len(compact), len(original))
+            self.assertIn(original.split("## Examples")[0], compact)
+            self.assertIn("references/examples.md", compact)
+            self.assertEqual((profiler.parent / "references/examples.md").read_text(),
+                             original[original.index("## Examples"):])
 
             # History records both runs
             hist = maintenance_history(state)
@@ -179,6 +185,65 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             self.assertFalse(sched["installed"])
             self.assertIn("OnCalendar=Sun *-*-* 03:30:00", sched["timer_unit"])
             self.assertIn(f"skill-drawer --state {state} maintain --apply", sched["service_unit"])
+
+    def test_upstream_reference_drift_persists_until_reconciled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            watch = state / "external"
+            source = watch / "measure"
+            (source / "references").mkdir(parents=True)
+            (source / "SKILL.md").write_text("---\nname: measure\ndomain: backend\nsubcategory: performance\n"
+                                              "description: Use when measuring latency. Not for CSS.\n---\n\nVerify the trace.\n")
+            trace = source / "references/trace.md"
+            trace.write_text("Use milliseconds.")
+            run_maintenance(state, apply=True, watch_dirs=[watch], import_new=True)
+            installed = drawer_root(state) / "drawers/backend/performance/measure/references/trace.md"
+            self.assertFalse(run_maintenance(state)["watch_arrivals"])
+            trace.write_text("Use microseconds.")
+            for apply in (True, False):
+                result = run_maintenance(state, apply=apply, import_new=True)
+                self.assertIn("upstream_modified", {task["kind"] for task in result["agent_tasks"]})
+                self.assertEqual(installed.read_text(), "Use milliseconds.")
+            installed.write_text(trace.read_text())
+            self.assertFalse(run_maintenance(state, apply=True)["watch_arrivals"])
+
+    def test_prefix_and_conflict_do_not_authorize_merging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            guides = []
+            for slug, action in (("export", "Write PNG."), ("export-text", "Write CSV."), ("export-print", "Write PDF.")):
+                guides.append(_write_drawer_skill(state, "frontend", "export", slug, body=action,
+                                                   description="Use when exporting charts. Not for text editors."))
+            result = run_maintenance(state, apply=True, consolidate_sprawl=True)
+            self.assertEqual(result["after"]["active_skills"], 3)
+            for guide in guides:
+                guide.write_text(guide.read_text().replace("Write CSV.", "Write PNG.").replace("Write PDF.", "Write PNG."))
+            with SkillGraph(state) as graph:
+                graph.sync()
+                graph.add_link("export", "conflicts_with", "export-print", reason="Different destinations")
+            result = run_maintenance(state, apply=True, consolidate_sprawl=True)
+            self.assertEqual(result["pathologies"]["declared_conflicts"], [("export", "export-print")])
+            self.assertTrue(all(guide.is_file() for guide in guides))
+            self.assertFalse(any("merge " in row.get("command", "") for row in result["agent_tasks"]))
+
+    def test_removed_supersession_does_not_archive_current_guide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            for slug, meta in (("previous", ""), ("replacement", 'supersedes: ["previous"]\n')):
+                guide = _write_drawer_skill(state, "backend", "runtime", slug, body="Verify worker count.",
+                                            description="Use when scaling workers. Not for local builds.", extra_fm=meta)
+            self.assertTrue(run_maintenance(state)["pathologies"]["superseded"])
+            guide.write_text(guide.read_text().replace(meta, ""))
+            result = run_maintenance(state, apply=True)
+            self.assertEqual(result["after"]["active_skills"], 2)
+            self.assertFalse(result["pathologies"]["superseded"])
+            guide.write_text(guide.read_text().replace("---\n\n", meta + "---\n\n"))
+            with SkillGraph(state) as graph:
+                graph.add_link("replacement", "supersedes", "previous", reason="Manual decision")
+                graph.sync()
+                guide.write_text(guide.read_text().replace(meta, ""))
+                graph.sync()
+                self.assertEqual(graph.pathologies()["superseded"][0]["reason"], "Manual decision")
 
     def test_single_call_resolve_and_sprawl_consolidation(self):
         with tempfile.TemporaryDirectory() as tmp:

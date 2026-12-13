@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from skill_drawer.drawer import (
     audit_skills,
@@ -322,6 +323,100 @@ class SkillDrawerTests(unittest.TestCase):
             self.assertTrue(pr_apply["applied"])
             self.assertEqual(len(pr_apply["archived"]), pr_preview["candidate_count"])
 
+
+
+    def test_optimize_discloses_examples_without_hiding_procedure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            directory = drawer_root(state) / "drawers/frontend/visual-design/safe-disclosure"
+            directory.mkdir(parents=True)
+            skill = directory / "SKILL.md"
+            frontmatter = (
+                "---\nname: safe-disclosure\ndescription: >-\n"
+                "  Use when designing interfaces. Not for production deploys.\n"
+                "disable-model-invocation: true\n# Keep the original metadata.\n---\n\n"
+            )
+            sample = (
+                "## Examples: Homepage layouts\n\n~~~~markdown\n"
+                "## Prerequisites\n\n```text\nexample fence\n```\n"
+                + "".join(f"Sample header variant {i}\n" for i in range(25))
+                + "~~~~\n\n"
+            )
+            code = "".join(f"echo sample-{i}\n" for i in range(25))
+            core = (
+                "## Prerequisites\n\nCheck installed tooling.\n\n"
+                "## Safety\n\nNever run without approval.\n\n"
+                "## Workflow\n\n<!-- branch: layout-only -->\n"
+                "### Branch A\n\nUse this sequence only for drafts.\n\n"
+                f"```bash\n{code}```\n\n"
+                + "".join(f"{i}. Check draft field {i}.\n" for i in range(50))
+                + "\n## Completion Check\n\nVerify the layout artifact.\n\n"
+                + "## Examples: Published drafts\n\n"
+                + "<!-- branch: published -->\n"
+                + "".join(f"Draft item {i}.\n" for i in range(20))
+            )
+            original = frontmatter + "# Design\n\n" + sample + f"## Script\n\n```bash\n{code}```\n\n" + core
+            skill.write_text(original, encoding="utf-8")
+            for rel, content in (
+                ("references/examples-homepage-layouts.md", "Handwritten reference"),
+                ("scripts/extracted-1.sh", "Handwritten script"),
+            ):
+                existing = directory / rel
+                existing.parent.mkdir()
+                existing.write_text(content, encoding="utf-8")
+
+            preview = optimize_skill(state, "safe-disclosure")
+            self.assertEqual(skill.read_text(encoding="utf-8"), original)
+            reference = "references/examples-homepage-layouts-2.md"
+            script = "scripts/extracted-1-2.sh"
+            self.assertEqual(preview["extracted_files"], [reference, script])
+            self.assertFalse((directory / reference).exists())
+
+            first = optimize_skill(state, "safe-disclosure", apply=True)
+            text = skill.read_text(encoding="utf-8")
+            self.assertTrue(first["applied"])
+            self.assertTrue(text.startswith(frontmatter))
+            self.assertTrue(text.endswith(core))
+            self.assertIn(f"[Examples: Homepage layouts]({reference})", text)
+            self.assertIn(f"See [the script listing]({script}).", text)
+            self.assertNotIn("Execute", text)
+            self.assertEqual((directory / reference).read_text(encoding="utf-8"), sample)
+            self.assertEqual((directory / script).read_text(encoding="utf-8"), code)
+            self.assertEqual((directory / "references/examples-homepage-layouts.md").read_text(),
+                             "Handwritten reference")
+            self.assertEqual((directory / "scripts/extracted-1.sh").read_text(), "Handwritten script")
+
+            os.utime(skill, ns=(1_000_000_000, 1_000_000_000))
+            second = optimize_skill(state, "safe-disclosure", apply=True)
+            self.assertFalse(second["applied"])
+            self.assertEqual(second["extracted_files"], [])
+            self.assertEqual(skill.stat().st_mtime_ns, 1_000_000_000)
+
+    def test_optimize_refinement_is_advisory_for_unchanged_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            directory = drawer_root(state) / "drawers/frontend/visual-design/advisory"
+            path = self._write_skill(directory, "advisory")
+            with path.open("a", encoding="utf-8") as file:
+                file.write("\n## Examples\n\n"
+                           + "Optional layout information.\n" * 10
+                           + "Read `references/current.md` for the established variants.\n"
+                           + "\n## Examples: Incomplete\n\n````markdown\n"
+                           + "## Internal heading\n" * 15)
+            original = path.read_text(encoding="utf-8")
+            with patch("skill_drawer.drawer._refine_with_model", return_value={
+                "description": "Use when laying out dashboards.",
+                "workflow": [],
+                "quick_start": "   ",
+                "completion_check": "...",
+            }):
+                result = optimize_skill(state, "advisory", apply=True, refine=True)
+            self.assertEqual(result["refinement_suggestion"], {
+                "description": "Use when laying out dashboards.",
+            })
+            self.assertFalse(result["applied"])
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertFalse((directory / "references").exists())
 
 
 if __name__ == "__main__":

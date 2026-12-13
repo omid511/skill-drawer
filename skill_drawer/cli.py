@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_from_script.add_argument("--subcategory", help="override auto-classified subcategory")
     sk_from_script.add_argument("--invocation", choices=("model", "user"), default="model")
     sk_from_script.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
-    sk_from_script.add_argument("--refine", action="store_true", help="refine skill prose using the configured model backend")
+    sk_from_script.add_argument("--refine", action="store_true", help="suggest tags and return a workflow for review")
     sk_from_script.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
 
     sk_from_report = commands.add_parser("from-report", help="turn curated saved-sync report(s) into a categorized skill")
@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_from_report.add_argument("--domain", help="override auto-classified domain drawer")
     sk_from_report.add_argument("--subcategory", help="override auto-classified subcategory")
     sk_from_report.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
-    sk_from_report.add_argument("--refine", action="store_true", help="refine skill prose using the configured model backend")
+    sk_from_report.add_argument("--refine", action="store_true", help="return a model proposal without replacing reviewed instructions")
     sk_from_report.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
 
     sk_import = commands.add_parser("import", help="classify existing flat skill directories into drawers (preview unless --apply)")
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_opt = commands.add_parser("optimize", help="compress a drawer skill by offloading long blocks/sections to references/ and scripts/")
     sk_opt.add_argument("name", metavar="SLUG")
     sk_opt.add_argument("--apply", action="store_true", help="write optimized SKILL.md and extracted files")
-    sk_opt.add_argument("--refine", action="store_true", help="also refine with configured model backend")
+    sk_opt.add_argument("--refine", action="store_true", help="return model suggestions for review, never rewrite from them")
 
     sk_merge = commands.add_parser("merge", help="consolidate two overlapping drawer skills into one canonical skill")
     sk_merge.add_argument("first", metavar="SLUG_A")
@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sk_maintain = commands.add_parser("maintain", help="run periodic optimization, drift detection, and emit agent_tasks")
     sk_maintain.add_argument("--apply", action="store_true", help="apply safe optimizations (rebuild graph, optimize bloat, archive superseded)")
-    sk_maintain.add_argument("--consolidate-sprawl", action="store_true", help="with --apply, consolidate >=3 same-prefix skills into 1 + references/")
+    sk_maintain.add_argument("--consolidate-sprawl", action="store_true", help="with --apply, consolidate unlinked same-prefix variants with matching procedures")
     sk_maintain.add_argument("--aggressive", action="store_true", help="with --apply, also archive overflowing/low-score skills")
     sk_maintain.add_argument("--import-new", action="store_true", help="with --apply, import newly arrived skills from --watch-dir")
     sk_maintain.add_argument("--watch-dir", action="append", type=Path, default=[], metavar="DIR",

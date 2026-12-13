@@ -135,10 +135,11 @@ def _rank_inputs(slug: str, description: str, tags_json: str, subcategory: str, 
         description = description[:excluded.start()]
     tags = json.loads(tags_json)
     cues = [_trigger_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
-    keywords = " ".join(tag.removeprefix("trigger:") for tag in tags)
+    titles = [_scope_terms(tag[6:]) for tag in tags if tag.startswith("title:")]
+    keywords = " ".join(tag.removeprefix("trigger:") for tag in tags if not tag.startswith("title:"))
     triggers = f"{slug} {description}" if curated_only else f"{slug} {description} {keywords}"
     return (_terms(triggers.translate(_TERM_SEPARATORS)), _terms(slug), _terms(description),
-            _terms(f"{keywords} {subcategory}"), exclusions, cues)
+            _terms(f"{keywords} {subcategory}"), exclusions, cues, titles)
 
 
 _SCHEMA = """
@@ -318,9 +319,10 @@ class SkillGraph:
                 self.db.execute("DELETE FROM edges WHERE src=? OR dst=?", (slug, slug))
                 self.db.execute("DELETE FROM bridges WHERE slug=?", (slug,))
 
-            # Refresh inferred bridges and inferred edges cleanly (keep manual/explicit edges)
-            self.db.execute("DELETE FROM bridges WHERE origin='inferred'")
-            self.db.execute("DELETE FROM edges WHERE origin IN ('inferred', 'branch')")
+            # Rebuild declarations as well as inferred edges; retain manual graph links.
+            self.db.execute("DELETE FROM bridges")
+            self.db.execute("DELETE FROM edges WHERE origin IN ('inferred', 'branch', 'declaration') "
+                            "OR (origin='explicit' AND reason='frontmatter')")
 
             for rec in records:
                 for dom, score, origin in self._secondary_domains(rec):
@@ -338,7 +340,7 @@ class SkillGraph:
                         for raw_dst in targets:
                             dst = str(raw_dst).strip().lower()
                             if dst in active_slugs and dst != rec.slug:
-                                self._upsert_edge(rec.slug, dst, rel, 1.0, "frontmatter", "explicit", now)
+                                self._upsert_edge(rec.slug, dst, rel, 1.0, "frontmatter", "declaration", now)
                 # Conditional pointers are directed, never inferred or traversed by BFS.
                 branches = rec.frontmatter.get("branches")
                 if isinstance(branches, list):
@@ -403,10 +405,8 @@ class SkillGraph:
                 INSERT INTO edges (src, dst, relation, weight, reason, origin, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(src, dst, relation) DO UPDATE SET
-                    weight=CASE WHEN edges.origin='explicit' AND excluded.origin='inferred' THEN edges.weight ELSE excluded.weight END,
-                    reason=CASE WHEN edges.origin='explicit' AND excluded.origin='inferred' THEN edges.reason ELSE excluded.reason END,
-                    origin=CASE WHEN edges.origin='explicit' THEN 'explicit' ELSE excluded.origin END,
-                    updated_at=excluded.updated_at
+                    weight=excluded.weight, reason=excluded.reason, origin=excluded.origin, updated_at=excluded.updated_at
+                WHERE excluded.origin='manual' OR edges.origin NOT IN ('explicit', 'manual', 'declaration')
                 """,
                 (s, d, relation, weight, reason, origin, now),
             )
@@ -424,7 +424,7 @@ class SkillGraph:
                 raise ValueError(f"active skill not found in graph: {slug} (run `skill-drawer graph build` first)")
         now = int(time.time())
         with self.db:
-            self._upsert_edge(src, dst, relation, 1.0, reason.strip() or "manual link", "explicit", now)
+            self._upsert_edge(src, dst, relation, 1.0, reason.strip() or "manual link", "manual", now)
         return {"linked": True, "src": src, "relation": relation, "dst": dst, "symmetric": relation in _SYMMETRIC}
 
     def remove_link(self, src: str, relation: str, dst: str) -> dict:
@@ -549,7 +549,7 @@ class SkillGraph:
             terms = _terms(query) - _CONVERSATIONAL_TERMS
             matches = []
             for slug, row, via_bridge in rankable:
-                triggers, slug_terms, description_terms, tag_terms, exclusions, cues = _rank_inputs(
+                triggers, slug_terms, description_terms, tag_terms, exclusions, cues, titles = _rank_inputs(
                     slug, row["description"], row["tags_json"], row["subcategory"], curated_only,
                 )
                 if any(exclusion <= scope for exclusion in exclusions):
@@ -565,6 +565,11 @@ class SkillGraph:
                     hits = distinct & triggers
                     if curated_only:
                         hits -= _TOPIC_ONLY
+                    if len(hits) < 2:
+                        for title in titles:
+                            if len(title) >= 3 and title <= scope:
+                                hits = title
+                                break
                 if len(hits) < 2:
                     continue
                 score = (
@@ -803,12 +808,17 @@ class SkillGraph:
         ]
         bloated.sort(key=lambda x: (x["health_score"], -x["tokens"], x["slug"]))
 
-        # 3. Overlap clusters (connected components on overlaps_with >= 0.35 or conflicts_with)
+        # Declared conflicts express incompatible rules, not duplicate procedures.
+        conflicts = {tuple(row) for row in self.db.execute(
+            "SELECT src, dst FROM edges WHERE relation='conflicts_with' AND origin!='inferred' AND src < dst"
+        )}
         adj: dict[str, set[str]] = defaultdict(set)
         edge_weights: dict[tuple[str, str], float] = {}
         for row in self.db.execute(
-            "SELECT src, dst, weight FROM edges WHERE relation IN ('conflicts_with', 'overlaps_with') AND weight >= 0.35"
+            "SELECT src, dst, weight FROM edges WHERE relation='overlaps_with' AND weight >= 0.35 AND src < dst"
         ):
+            if (row["src"], row["dst"]) in conflicts:
+                continue
             adj[row["src"]].add(row["dst"])
             adj[row["dst"]].add(row["src"])
             edge_weights[(min(row["src"], row["dst"]), max(row["src"], row["dst"]))] = max(
@@ -839,7 +849,7 @@ class SkillGraph:
                     "skills": comp,
                     "size": len(comp),
                     "max_similarity": round(max_w, 3),
-                    "recommended_action": "merge" if max_w >= 0.45 else "narrow-boundaries-or-merge",
+                    "recommended_action": "review boundaries and compare sources",
                 })
         clusters.sort(key=lambda c: (-c["size"], -c["max_similarity"]))
 
@@ -888,6 +898,7 @@ class SkillGraph:
         return {
             "superseded": superseded,
             "bloated": bloated,
+            "declared_conflicts": sorted(conflicts),
             "overlap_clusters": clusters,
             "sprawl_families": sprawl,
             "overflows": overflows,
