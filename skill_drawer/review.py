@@ -7,23 +7,51 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 from .drawer import DOMAINS, _terms, discover_skills, drawer_root, load_skill_file
+from .excerpts import excerpts
 from .graph import SkillGraph
 from .maintain import _bundle_digest, _scan_knowledge_inbox, _scan_watched_dirs
 from .reports import snapshot
-from .reviewer import PROMPT, Reviewer, validate
+from .reviewer import PROMPT, ROUTE, VERIFY, Reviewer, validate
 
 
 def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _guide(rec):
+def _guide(rec, words, *, installed=True):
     return dict(slug=rec.slug, description=rec.description[:500], body=rec.body[:4800],
                 truncated=len(rec.body) > 4800, invocation=rec.invocation,
-                domain=rec.domain, subcategory=rec.subcategory)
+                domain=rec.domain, subcategory=rec.subcategory,
+                references=excerpts(rec, words) if installed and rec.references else [],
+                has_assets=bool(rec.scripts or rec.references), sourced=bool(rec.sources),
+                triggers=[t for t in rec.tags if t.startswith('trigger:')])
+
+
+def _procedure(rec):
+    return rec.body.partition('\n')[2].strip() if rec.body.startswith('# ') else rec.body.strip()
+
+
+def _outline(body):
+    """Only whole, unambiguous sections can become optional branches."""
+    lines = body.splitlines()
+    headings = []
+    fence = ''
+    for i, line in enumerate(lines, 1):
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = ''
+        elif marker := re.match(r'^ {0,3}(`{3,}|~{3,})', line):
+            fence = marker[1]
+        elif line.startswith('## ') and line[3:].strip():
+            headings.append((i, line[3:].strip()))
+    if fence or not 2 <= len(headings) <= 32 or len({h for _, h in headings}) != len(headings):
+        return {}
+    return {heading: [first, end - 1] for (first, heading), (end, _) in
+            zip(headings, headings[1:] + [(len(lines) + 1, '')]) if any(s.strip() for s in lines[first:end - 1])}
 
 
 def _inventory(state: Path, previous: dict):
@@ -63,6 +91,18 @@ def _inventory(state: Path, previous: dict):
     for pair in problems['declared_conflicts']:
         for slug in pair:
             issues[slug].add('declared conflict')
+    # Exact shared procedures can have entirely different names and descriptions.
+    identical = defaultdict(list)
+    for rec in records:
+        if body := _procedure(rec):
+            identical[body].append(rec.slug)
+    duplicates = {}
+    for group in identical.values():
+        if len(group) > 1:
+            canonical, *others = sorted(group)
+            for slug in others:
+                duplicates[slug] = canonical
+                issues[slug].add('duplicate procedure')
     for slug, version in versions.items():
         if previous and (version != previous['versions'].get(slug) or 'guide:' + slug in previous['jobs']):
             issues[slug].add('guide')
@@ -77,22 +117,53 @@ def _inventory(state: Path, previous: dict):
                 scores[hit] += 1 / len(hits)
         for slug, relation, origin in edges[subject]:
             scores[slug] += 5 if origin != 'inferred' else 1
-        if kind != 'upstream':
-            scores.pop(subject, None)
-        nearby = [subject] if kind == 'upstream' and subject in guides else sorted(scores, key=lambda s: (-scores[s], s))[:2]
-        packet = dict(kind=kind, neighbors=[_guide(guides[k]) for k in nearby], detail=detail)
-        if kind == 'report':
-            packet['taxonomy'] = {name: list(spec['subcategories']) for name, spec in DOMAINS.items()}
-        if rec:
-            packet.update(subject=_guide(rec), relationships=edges[subject][:12],
-                          protected=any(origin != 'inferred' for k in [subject, *nearby] for _, _, origin in edges[k]))
+        scores.pop(subject, None)
+        ranked = sorted(scores, key=lambda s: (-scores[s], s))
+        nearby = ranked[:2]
+        if kind == 'upstream' and subject in guides:
+            nearby = [subject]
+        elif kind == 'guide' and subject in duplicates:
+            nearby = [duplicates[subject]]
+        elif kind in {'guide', 'report'}:
+            # Include zero-overlap tasks. Only the routing pass sees these compact cards.
+            candidates = (ranked + sorted(guides.keys() - scores.keys() - {subject}))[:48]
+            nearby = candidates[:2]
+            if len(candidates) > 2:
+                task = [rec.slug, rec.description[:500], rec.body[:600]] if rec else detail['findings']
+                route = dict(kind='route', task=task, candidates={s: guides[s].description[:120] for s in candidates})
+                routing_id = _hash([ROUTE, route])
+                prior = previous.get('jobs', {}).get(key, {})
+                if prior.get('routed_for') != routing_id:
+                    jobs[key] = (routing_id, route, report)
+                    return
+                nearby = prior['selected']
         if kind == 'upstream' and subject in guides:
             local = guides[subject]
             delta = '\n'.join(unified_diff(local.body.splitlines(), rec.body.splitlines(), n=1, lineterm=''))
+            words = _terms('\n'.join(line[1:] for line in delta.splitlines() if line.startswith('+')))
+        packet = dict(kind=kind, neighbors=[_guide(guides[k], words) for k in nearby], detail=detail)
+        if kind == 'report':
+            packet['taxonomy'] = {name: {sub: definition for sub, (definition, _) in spec['subcategories'].items()}
+                                  for name, spec in DOMAINS.items()}
+        if rec:
+            packet.update(subject=_guide(rec, words, installed=kind != 'upstream'), relationships=edges[subject][:12],
+                          protected=any(origin != 'inferred' for _, _, origin in edges[subject]),
+                          protected_neighbors=[s for s in nearby if any(o != 'inferred' for _, _, o in edges[s])])
+        if kind == 'guide':
+            subject_guide = packet['subject']
+            outline = _outline(rec.body)
+            lines = rec.body.splitlines()
+            subject_guide.update(outline=outline, body_lines=len(lines))
+            if outline and subject_guide['truncated']:
+                # Sample the entire outline, not only the first task in a long guide.
+                width = 4000 // len(outline)
+                subject_guide['samples'] = {h: '\n'.join(lines[start:end])[:width]
+                                            for h, (start, end) in outline.items()}
+        if kind == 'upstream' and subject in guides:
             packet['subject'].pop('body')
             packet['subject'].update(diff_from_installed=delta[:17000], truncated=len(delta) > 17000)
             packet['protected'] = True
-        revision = _hash([PROMPT, packet, version, [versions[k] for k in nearby]])
+        revision = _hash([PROMPT, VERIFY, packet, version, [versions[k] for k in nearby]])
         jobs[key] = (revision, packet, report)
 
     inbox = _scan_knowledge_inbox(state, list(rows.values()))
@@ -116,8 +187,13 @@ def _inventory(state: Path, previous: dict):
         findings = {f"{post_id}#{row['finding_id']}": {k: row[k] for k in ('kind', 'title', 'detail')}
                     for row in entry['findings']}
         words = _terms(' '.join(f"{row['title']} {row['detail']}" for row in findings.values()))
-        add('report:' + post_id, 'report', words, detail=dict(findings=findings, gaps=entry['source']['gaps']),
-            report=raw, version=_hash(entry))
+        detail = dict(findings=findings, source_caveats=entry['source']['gaps'])
+        if detail['source_caveats']:
+            detail['scope'] = ('Only findings are proposed steps. Caveats about other claims, tools or outcomes '
+                               'stay in provenance; do not adopt them or veto a self-contained procedure for them. '
+                               'Hold if a missing prerequisite prevents performing a proposed step; identify that step. '
+                               'No matching neighbor is normal for a new guide.')
+        add('report:' + post_id, 'report', words, detail=detail, report=raw, version=_hash(entry))
     cfg_path = root / 'maintenance-config.json'
     config = read_json(cfg_path) if cfg_path.is_file() else {}
     arrivals, upstream = _scan_watched_dirs(state, [Path(p) for p in config.get('watch_dirs', [])],
@@ -164,6 +240,8 @@ def _process(state, index, limit, backend):
             entries[key] = old
         else:
             entries[key] = dict(revision=revision, status='pending')
+            if packet['kind'] != 'route' and 'selected' in old:
+                entries[key].update(selected=old['selected'], routed_for=old['routed_for'])
     checkpoint = dict(versions=versions, jobs=entries)
     if limit:
         write_report(index, checkpoint)
@@ -174,13 +252,27 @@ def _process(state, index, limit, backend):
         revision, packet, raw = jobs[key]
         runner = runner or Reviewer(state, backend, limit)
         try:
+            if packet['kind'] == 'route':
+                selected = runner.select(packet)
+                with locked_state(state, read_only=False):
+                    entries[key].update(selected=selected, routed_for=revision)
+                    _, current, _ = _inventory(state, checkpoint)
+                    if key not in current or current[key][1]['kind'] == 'route':
+                        raise ValueError('inputs changed during review')
+                    revision, packet, raw = current[key]
+                    entries[key]['revision'] = revision
             proposal, provider = runner.ask(packet)
+            proof = runner.verify(packet, proposal)
+            if proof and proof['disputed']:
+                proposal = dict(action='hold', reason='Reviewers disagree about equivalent instructions.')
             with locked_state(state, read_only=False):
                 _, current, _ = _inventory(state, checkpoint)
                 if key not in current or current[key][0] != revision:
                     raise ValueError('inputs changed during review')
                 validated = validate(state, packet, proposal, raw)
                 record = dict(key=key, revision=revision, provider=provider, proposal=proposal, **validated)
+                if proof:
+                    record['equivalence'] = proof
                 path = index.parent / (_hash(record) + '.json')
                 write_report(path, record)
                 entries[key].update(status='ready', action=proposal['action'], file=path.name, provider=provider)
@@ -190,6 +282,7 @@ def _process(state, index, limit, backend):
             # Never persist raw model output or provider diagnostics in the queue or journal.
             safe = {'missing review reason', 'invalid action or target', 'invalid report disposition',
                     'provider quota or rate limit reached', 'agy quota or rate limit reached',
+                    'invalid semantic selection', 'unconfirmed equivalence', 'invalid split sections',
                     'coverage lacks an exact local citation', 'invalid proposed scope', 'invalid review JSON',
                     'inputs changed during review', 'unexpected decision fields', 'unexpected review fields',
                     'invalid compression or changed parameters', 'invalid target or protected relationship',

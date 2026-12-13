@@ -181,7 +181,7 @@ DOMAINS: dict[str, dict] = {
     },
     "communication": {
         "title": "Communication, Docs & Output Style",
-        "scope": "Documentation, ADRs, terse/structured response styles, tutoring, and writing clarity.",
+        "scope": "Technical documentation, professional writing, output styles, tutoring, and writing clarity.",
         "not_for": "Code execution, debugging, or infrastructure changes.",
         "keywords": (
             "docs", "documentation", "adr", "adrs", "writing", "caveman", "concise", "terse",
@@ -191,6 +191,8 @@ DOMAINS: dict[str, dict] = {
         "subcategories": {
             "docs-adrs": ("Architecture decision records, READMEs, and technical documentation.",
                           ("docs", "documentation", "adr", "readme", "changelog", "spec")),
+            "professional-writing": ("Resumes, cover letters, business correspondence, and proposals.",
+                                     ("resume", "cv", "cover-letter", "correspondence", "proposal", "copywriting")),
             "output-style": ("Response brevity, compression, tone, and comment conventions.",
                              ("caveman", "concise", "terse", "compress", "no-comments", "style", "tone")),
             "teaching-review": ("Interactive tutoring, explanation checks, and learning workflows.",

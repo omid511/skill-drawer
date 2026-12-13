@@ -1,11 +1,43 @@
 import unittest
 
-from skill_drawer.alignment import align
+from skill_drawer.alignment import align, preserves_instruction
 
 
 def technique(detail, source_id='report-a', finding_id='t2'):
     return dict(kind='technique', title='Procedure', detail=detail,
                 source_id=source_id, finding_id=finding_id)
+
+
+class InstructionFidelityTests(unittest.TestCase):
+    def test_accepts_unchanged_text_or_removal_of_leading_courtesy(self):
+        for original, replacement in (
+            ('Keep the cache.', 'Keep the cache.'),
+            ('- Please record the hit rate.', '- Record the hit rate.'),
+            ('Please,  verify the value of `Cache Key`.', 'Verify the value of `Cache Key`.'),
+        ):
+            with self.subTest(original=original):
+                self.assertTrue(preserves_instruction(original, replacement))
+
+    def test_rejects_changes_to_instruction_meaning_and_syntax(self):
+        for original, replacement in (
+            ('Run the check if the cache is cold.', 'Run the check.'),
+            ('Run the check immediately before publishing.', 'Run the check before publishing.'),
+            ('Verify, then publish.', 'Publish, then verify.'),
+            ('Publish except on Fridays.', 'Publish on Fridays.'),
+            ('Never publish drafts.', 'Publish drafts.'),
+            ('Wait at least 30 seconds.', 'Wait 30 minutes.'),
+            ('Run with `--verify`.', 'Run with `--force`.'),
+            ('Please use `Cache Key`.', 'Use `cache key`.'),
+            ('Please use "a  b".', 'Use "a b".'),
+            ('Please use “a  b”.', 'Use “a b”.'),
+            ('Use mode A, not mode B.', 'Use mode A: not mode B.'),
+            ('The reviewer approves; the author publishes.', 'The author approves; the reviewer publishes.'),
+            ('Measure prompt cache hit ratio on held-out eval sets.', 'Measure the same ratio on held-out eval sets.'),
+            ('- Please record the hit rate.', 'Record the hit rate.'),
+            ('Please set  flag=x.', 'Set flag=x.'),
+        ):
+            with self.subTest(original=original, replacement=replacement):
+                self.assertFalse(preserves_instruction(original, replacement))
 
 
 class AlignmentTests(unittest.TestCase):

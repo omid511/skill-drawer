@@ -72,7 +72,9 @@ class SynthesisMaintenanceTests(unittest.TestCase):
         asset.write_bytes(b"v1")
         extra = self.reviewed_report("MoreEval002", "Validate the cache manifest before publication.")
         self.save_report(extra)
-        inputs = [self.additional, extra]
+        polite = self.reviewed_report("MoreEval001", "Please measure prompt cache hit ratio on held-out eval sets.")
+        self.save_report(polite)
+        inputs = [polite, extra]
 
         def run(**kwargs):
             return synthesize(self.state, "prompt-cache-eval", inputs, **kwargs)
@@ -84,7 +86,7 @@ class SynthesisMaintenanceTests(unittest.TestCase):
             run(review=review, apply=True)
         review["decisions"] = {
             "yt:MoreEval001#t1": {"action": "add", "reason": "Check generalization too.",
-                                 "text": "Measure the same ratio on held-out eval sets."},
+                                 "text": "Measure prompt cache hit ratio on held-out eval sets."},
             "yt:MoreEval002#t1": {"action": "add", "reason": "Check the manifest separately."},
         }
         asset.write_bytes(b"v2")
@@ -102,9 +104,9 @@ class SynthesisMaintenanceTests(unittest.TestCase):
         self.assertEqual(self.guide.read_bytes(), original + preview["appended_text"].encode())
         self.assertEqual(self.sources.read_bytes(), evidence)
         self.assertEqual(asset.read_bytes(), b"v1")
-        self.assertIn("Measure the same ratio", self.guide.read_text())
+        self.assertIn("- Measure prompt cache hit ratio on held-out eval sets.", self.guide.read_text())
         self.assertIn("Validate the cache manifest", self.guide.read_text())
-        self.assertIn("Measure prompt cache hit ratio on held-out eval sets.", self.ledger.read_text())
+        self.assertIn("Please measure prompt cache hit ratio on held-out eval sets.", self.ledger.read_text())
         self.assertFalse(run(review=review, apply=True)["applied"])
         self.assertEqual(run_maintenance(self.state)["inbox"]["drift_candidates"], [])
         self.assertTrue(create_skill_from_reports(self.state, "check-manifests", [extra])["blocked_by_overlap"])
@@ -154,6 +156,19 @@ class SynthesisMaintenanceTests(unittest.TestCase):
         review["decisions"]["yt:MoreEval001#t1"] = choice
         with self.assertRaisesRegex(ValueError, "budget"):
             synthesize(*args, review=review, apply=True)
+        self.assertFalse(self.ledger.exists())
+
+    def test_manual_rewrite_cannot_remove_a_prerequisite(self):
+        report = self.reviewed_report("MoreEval001", "Validate the manifest after the reviewer signs off.")
+        args = self.state, "prompt-cache-eval", [report]
+        review = synthesize(*args)["review"]
+        review["decisions"]["yt:MoreEval001#t1"] = {
+            "action": "add", "text": "Validate the manifest.", "reason": "Shorten the check.",
+        }
+        before = self.guide.read_bytes()
+        with self.assertRaisesRegex(ValueError, "preserve the instruction"):
+            synthesize(*args, review=review, apply=True)
+        self.assertEqual(self.guide.read_bytes(), before)
         self.assertFalse(self.ledger.exists())
 
     def test_related_report_proposes_read_only_synthesis(self):

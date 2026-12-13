@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import shutil
 
-from .alignment import align, parameters
+from .alignment import align, preserves_instruction
 from .drawer import (_LINE_WARN, _TOKEN_WARN, _publish_bundle, _validate_slug, discover_skills,
                      drawer_root, estimate_tokens, rebuild_indexes)
 from .reports import changes, evidence_text, snapshot, stored_snapshots, synthesis_record, synthesis_snapshots
@@ -53,8 +53,8 @@ def _review(body: str, rows: list[dict], hints: list[dict], choices: dict) -> tu
             text = choice.get('text', row['detail'])
             if not _line(text, len(row['detail'])) or '<!--' in text:
                 raise ValueError(f'{key}: use one instruction no longer than the original, without control comments')
-            if text != row['detail'] and parameters(text) != parameters(row['detail']):
-                raise ValueError(f'{key}: review changed parameters or polarity')
+            if not preserves_instruction(row['detail'], text):
+                raise ValueError(f'{key}: rewrite must preserve the instruction, including parameters and polarity')
             additions.append(text)
         decisions.append({'finding': key, **choice})
     if additions:

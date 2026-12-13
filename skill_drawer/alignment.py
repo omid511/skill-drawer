@@ -17,6 +17,11 @@ _POLARITY = re.compile(
 )
 _WORD = re.compile(r'[^\W\d_][\w-]*')
 _GENERIC = frozenset('a an and are as at be by can do does for from has have in is it may must of on or should that the their then this to use using when which will you your'.split())
+_POLITE_PREFIX = re.compile(r'^(?P<marker>(?:[-+*]|[0-9]{1,9}[.)]) +)?Please,? +')
+_PROSE_IMPERATIVES = frozenset(
+    'add check compare confirm inspect keep log measure record remove repeat '
+    'retain review run save set use validate verify wait'.split()
+)
 
 
 def _normalize(text: str) -> str:
@@ -61,6 +66,22 @@ def _guide_lines(body: str):
 def parameters(text: str):
     return (tuple(_NUMBER.findall(text)), tuple(_FLAG.findall(text)),
             tuple(word.lower() for word in _POLARITY.findall(text)))
+
+
+def preserves_instruction(original: str, replacement: str) -> bool:
+    """Accept identity or removal of a leading courtesy from a prose instruction."""
+    if original == replacement:
+        return True
+    prefix = _POLITE_PREFIX.match(original)
+    if prefix is None or parameters(original) != parameters(replacement):
+        return False
+    body = original[prefix.end():]
+    verb, _, rest = body.partition(' ')
+    # Only recase known sentence-opening verbs, not identifiers or commands.
+    if verb.lower() not in _PROSE_IMPERATIVES or not rest:
+        return False
+    marker = prefix['marker'] or ''
+    return replacement in (marker + body, marker + body[:1].upper() + body[1:])
 
 
 def _profile(text: str):

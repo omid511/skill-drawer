@@ -12,7 +12,7 @@ from skill_drawer.drawer import create_skill_from_reports, import_skills
 from skill_drawer.graph import SkillGraph
 from skill_drawer.preflight import preflight
 from skill_drawer.review import publish, review
-from skill_drawer.reviewer import Reviewer
+from skill_drawer.reviewer import Reviewer, validate
 
 
 class ReviewTests(unittest.TestCase):
@@ -121,14 +121,70 @@ class ReviewTests(unittest.TestCase):
         import_skills(self.state, [src], apply=True)
         with SkillGraph(self.state) as graph:
             graph.sync()
-        with patch.object(Reviewer, 'ask', return_value=({'action': 'keep', 'reason': 'Distinct scope.'}, 'omp')) as ask:
+        def decide(packet):
+            if packet['kind'] == 'route':
+                return {'selected': list(packet['candidates'])[:2]}, 'omp'
+            return {'action': 'keep', 'reason': 'Distinct scope.'}, 'omp'
+        with patch.object(Reviewer, 'ask', side_effect=decide) as ask:
             result = review(self.state, run=True, limit=8)
             self.assertEqual(result['reviewed'], 4)
             for call in ask.call_args_list:
-                self.assertLessEqual(len(call.args[0]['neighbors']), 2)
+                self.assertLessEqual(len(call.args[0].get('neighbors', [])), 2)
                 self.assertNotIn('private payload', json.dumps(call.args[0]))
+            calls = ask.call_count
             self.assertEqual(review(self.state, run=True)['reviewed'], 0)
-            self.assertEqual(ask.call_count, 4)
+            self.assertEqual(ask.call_count, calls)
+
+    def test_reference_coverage_requires_blind_equivalence_and_current_evidence(self):
+        guide = self.guide()
+        guide.write_text(guide.read_text() + '\nRead `references/retries.md`.\n')
+        ref = guide.parent / 'references/retries.md'
+        ref.write_text('Discard observations that were retried automatically.')
+        key = 'yt:NewCache001#t1'
+        decision = dict(action='covered', reason='Same rule.', quote=ref.read_text())
+        proposal = dict(action='extend', target='cache-audit', reason='Already documented.', decisions={key: decision})
+        with patch.object(Reviewer, 'ask', side_effect=[(proposal, 'omp'), ({key: False}, 'omp')]):
+            result = review(self.state, run=True, limit=1)
+            held = result['jobs']['report:yt:NewCache001']
+            self.assertEqual(held['action'], 'hold')
+            self.assertEqual(review(self.state, run=True)['usage_runs'], [])
+            with self.assertRaisesRegex(ValueError, 'advisory'):
+                publish(self.state, held['file'])
+        ref.write_text(ref.read_text() + '\nVerify exclusions.')
+        with patch.object(Reviewer, 'ask', side_effect=[(proposal, 'omp'), ({key: True}, 'omp')]) as ask:
+            result = review(self.state, run=True, limit=1)
+            pair = ask.call_args.args[0]
+            self.assertIn('auditing prompt cache hits', pair['scope'])
+            self.assertEqual(set(pair), {'kind', 'scope', 'pairs'})
+            self.assertEqual(pair['pairs'], {key: ['Reject samples containing automatic retries.', decision['quote']]})
+            name = result['jobs']['report:yt:NewCache001']['file']
+            ref.write_text('Include all retries.')
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                publish(self.state, name)
+
+    def test_split_covers_whole_body_and_merge_respects_explicit_links(self):
+        from skill_drawer.review import _inventory
+        self.path.unlink()
+        guide = self.guide()
+        guide.write_text(guide.read_text() + '\n## Prepare\nCheck inputs.\n```\n## Example\n```\n'
+                         '## Shared\nDo not publish.\n## Analyze\nReport variance.\n')
+        _, jobs, _ = _inventory(self.state, {'versions': {}, 'jobs': {}})
+        packet = jobs['guide:cache-audit'][1]
+        proposal = dict(action='split', reason='Distinct tasks.',
+                        sections={'Prepare': 'preparing a dataset', 'Analyze': 'estimating variance'})
+        plan = validate(self.state, packet, proposal, None)
+        ranges = plan['retain_in_parent'] + [branch['body_lines'] for branch in plan['branches']]
+        lines = packet['subject']['body'].splitlines()
+        self.assertEqual([i for a, b in sorted(ranges) for i in range(a, b + 1)], list(range(1, len(lines) + 1)))
+        self.assertIn('Do not publish.', [lines[i-1] for a, b in plan['retain_in_parent'] for i in range(a, b+1)])
+        proposal['sections']['Example'] = 'example task'
+        with self.assertRaisesRegex(ValueError, 'invalid split'):
+            validate(self.state, packet, proposal, None)
+        packet['subject']['has_assets'] = False
+        packet['neighbors'] = [dict(packet['subject'], slug='cache-stats')]
+        packet['protected_neighbors'] = ['cache-stats']
+        with self.assertRaisesRegex(ValueError, 'protected'):
+            validate(self.state, packet, dict(action='merge', target='cache-stats', reason='Same.'), None)
 
     def test_exhausted_fallback_leaves_a_private_pending_job(self):
         primary = subprocess.CompletedProcess(['omp'], 1, '', 'usage_limit_reached')
