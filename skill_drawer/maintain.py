@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -15,6 +16,7 @@ from .drawer import (
     _jaccard,
     _parse_frontmatter,
     _terms,
+    _validate_slug,
     discover_skills,
     drawer_root,
     export_router_skill,
@@ -36,10 +38,24 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
     result = {"new_skill_candidates": new_candidates, "drift_candidates": drift_candidates, "errors": errors}
     covered = {}
     for sk in active_skills:
-        stored = stored_snapshots(Path(sk["path"]))
-        for src in json.loads(sk["sources_json"]):
+        guide = Path(sk["path"])
+        stored = stored_snapshots(guide)
+        original_sources = json.loads(sk["sources_json"])
+        for src in original_sources:
             if src in stored or (src not in {"", ".."} and Path(src).name == src and (posts_dir / src / "report.json").is_file()):
                 covered.setdefault(src, []).append((sk["slug"], stored.get(src)))
+        try:
+            synthesis = stored_snapshots(guide, filename="synthesis.md")
+        except (OSError, ValueError) as exc:
+            errors.append({
+                "skill": sk["slug"],
+                "path": str(guide.parent / "references" / "synthesis.md"),
+                "reason": f"Repair or restore the synthesis ledger: {exc}",
+            })
+        else:
+            for src, previous in synthesis.items():
+                if src not in stored and src not in original_sources:
+                    covered.setdefault(src, []).append((sk["slug"], previous))
     if not posts_dir.is_dir() and not covered:
         return result
     try:
@@ -71,6 +87,9 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
             for slug, previous in owners:
                 if reason := changes(previous, current):
                     drift_candidates.append({"post_id": post_id, "closest_skill": slug, "reason": reason})
+                elif previous and previous.get("held"):
+                    drift_candidates.append({"post_id": post_id, "closest_skill": slug,
+                                             "reason": "unresolved findings: " + ", ".join(previous["held"])})
             continue
         techniques = [r for r in current["findings"] if r["kind"] == "technique"]
         if not techniques:
@@ -78,11 +97,11 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
         titles = [r["title"] for r in techniques]
         b_terms = _terms(" ".join(titles + [r["detail"] for r in techniques]))
 
-        best_overlap = (0.0, None)
+        best_overlap = (0.0, None, None)
         for slug, dom, sub, st in skill_terms:
             sim = _jaccard(b_terms, st)
             if sim > best_overlap[0]:
-                best_overlap = (round(sim, 3), f"{dom}/{sub}/{slug}")
+                best_overlap = (round(sim, 3), f"{dom}/{sub}/{slug}", slug)
 
         entry = {
             "post_id": post_id,
@@ -91,11 +110,21 @@ def _scan_knowledge_inbox(state: Path, active_skills: list[dict]) -> dict:
             "closest_skill": best_overlap[1],
             "similarity": best_overlap[0],
         }
+        if not re.fullmatch(r"(?:[A-Za-z0-9_-]{1,64}|yt:[A-Za-z0-9_-]{11})", post_id):
+            errors.append({"post_id": post_id, "reason": "Fix the invalid report ID before authoring"})
+            continue
+        argument = f"-- {post_id}" if post_id.startswith("-") else post_id
         if best_overlap[0] >= 0.22 and best_overlap[1]:
             entry["reason"] = "related procedure; review for extension"
+            try:
+                target_slug = _validate_slug(best_overlap[2])
+            except ValueError:
+                errors.append({"post_id": post_id, "reason": "Fix the related skill's invalid slug before synthesis"})
+            else:
+                entry["command"] = f"skill-drawer synthesize {target_slug} {argument}"
             drift_candidates.append(entry)
         else:
-            entry["command"] = f"skill-drawer from-report {post_id} --name <slug>"
+            entry["command"] = f"skill-drawer from-report --name <slug> {argument}"
             new_candidates.append(entry)
 
     for post_id, owners in covered.items():
@@ -474,13 +503,16 @@ def run_maintenance(
             })
         if inbox.get("unavailable") or inbox["errors"]:
             pending_queue.append({"priority": "high", "kind": "inbox_incomplete",
-                                  "summary": inbox.get("unavailable") or f"{len(inbox['errors'])} unreadable report(s); see inbox.errors."})
+                                  "summary": inbox.get("unavailable") or f"{len(inbox['errors'])} inbox error(s); see inbox.errors."})
         for drift in inbox["drift_candidates"]:
-            pending_queue.append({
+            task = {
                 "priority": "high",
                 "kind": "knowledge_drift",
                 "summary": f"Review `{drift['closest_skill']}` against `{drift['post_id']}`: {drift['reason']}.",
-            })
+            }
+            if "command" in drift:
+                task["command"] = drift["command"]
+            pending_queue.append(task)
         for cand in inbox["new_skill_candidates"]:
             pending_queue.append({
                 "priority": "low",

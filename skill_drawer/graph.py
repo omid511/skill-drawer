@@ -1044,7 +1044,9 @@ class SkillGraph:
                             "health_score": node["health_score"],
                             "directory": str(skill_dir),
                             "scripts": [str(skill_dir / rel) for rel in node["scripts"]],
-                            "references": [str(skill_dir / rel) for rel in node["references"]],
+                            # Evidence-only decisions should not add routine context.
+                            "references": [str(skill_dir / rel) for rel in node["references"]
+                                           if not preflight or rel != "references/synthesis.md" or rel in body],
                             "body": _guide_body(body, task if preflight and task != node["slug"] else None),
                             "branches": node["branches"],
                         })

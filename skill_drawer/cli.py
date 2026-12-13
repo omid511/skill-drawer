@@ -55,7 +55,7 @@ def _source_id(value: str) -> str:
         from ig_sync import source_id
         return source_id(value)
     except ImportError as exc:
-        raise argparse.ArgumentTypeError(f"from-report requires a working Cortex installation ({exc})") from exc
+        raise argparse.ArgumentTypeError(f"report commands require a working Cortex installation ({exc})") from exc
 
 
 def _usage_run(state: Path, args: argparse.Namespace):
@@ -70,8 +70,12 @@ def _reports(state: Path, ids: list[str]) -> list[dict]:
     try:
         from ig_sync import _reports as cortex_reports
     except ImportError as exc:
-        raise RuntimeError(f"from-report requires a working Cortex installation ({exc})") from exc
-    return cortex_reports(state, ids)
+        raise RuntimeError(f"report commands require a working Cortex installation ({exc})") from exc
+    reports = cortex_reports(state, ids)
+    for key, report in zip(dict.fromkeys(ids), reports, strict=True):
+        if report["id"] != key:
+            raise ValueError(f"{key}: expected a matching local report")
+    return reports
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -118,6 +122,12 @@ def main(argv: list[str] | None = None) -> int:
     sk_from_report.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
     sk_from_report.add_argument("--refine", action="store_true", help="return a model proposal without replacing reviewed instructions")
     sk_from_report.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
+
+    synth = commands.add_parser("synthesize", help="review approved report findings against an existing guide")
+    synth.add_argument("slug", metavar="SLUG")
+    synth.add_argument("ids", nargs="+", type=_source_id, metavar="POST_ID")
+    synth.add_argument("--review", type=Path, help="completed review JSON from the preview")
+    synth.add_argument("--apply", action="store_true", help="publish the reviewed additions; requires --review")
 
     sk_import = commands.add_parser("import", help="classify existing flat skill directories into drawers (preview unless --apply)")
     sk_import.add_argument("dirs", nargs="+", type=Path, metavar="SKILL_DIR")
@@ -263,6 +273,14 @@ def main(argv: list[str] | None = None) -> int:
                         sg.sync()
                 if run:
                     report["usage"] = run.summary()
+            elif cmd == "synthesize":
+                from .synthesis import synthesize
+
+                review = json.loads(args.review.read_text(encoding="utf-8")) if args.review else None
+                report = synthesize(state, args.slug, _reports(state, args.ids), review=review, apply=args.apply)
+                if report["applied"]:
+                    with SkillGraph(state) as sg:
+                        sg.sync()
             elif cmd == "import":
                 report = import_skills(state, args.dirs, apply=args.apply)
                 if args.apply:
