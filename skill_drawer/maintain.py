@@ -533,6 +533,10 @@ def run_maintenance(
                 "command": "skill-drawer maintain --apply --import-new",
             })
 
+        if (root / "reviews" / "index.json").is_file():
+            pending_queue.append({"priority": "medium", "kind": "semantic_review",
+                                  "summary": "Check current proposals before creating, merging or rewriting guides.",
+                                  "command": "skill-drawer review"})
         mode = "apply-aggressive" if (apply and aggressive) else ("apply" if apply else "preview")
         overlaps_found = len(post_pathologies["overlap_clusters"])
         run_id = graph.record_maintenance(

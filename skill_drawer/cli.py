@@ -209,8 +209,17 @@ def main(argv: list[str] | None = None) -> int:
     sk_maintain.add_argument("--next-tasks", action="store_true", help="return only the compact agent_tasks array")
     sk_maintain.add_argument("--history", action="store_true", help="show past maintenance run trend ledger")
 
+    review_cmd = commands.add_parser("review", help="inspect incremental semantic review jobs (local by default)")
+    action = review_cmd.add_mutually_exclusive_group()
+    action.add_argument("--run", action="store_true", help="send changed neighborhoods to the reviewer; save proposals only")
+    action.add_argument("--publish", metavar="FILENAME", help="approve one current create or extend proposal")
+    review_cmd.add_argument("--limit", type=int, default=3, choices=range(1, 9), help="maximum jobs per pass")
+    review_cmd.add_argument("--model-backend", choices=("auto", "omp", "agy"), default="auto",
+                            help="auto uses OMP first and agy if unavailable")
+
     sk_sched = commands.add_parser("schedule", help="preview, install, or remove a periodic systemd user timer for skill-drawer maintain")
     sk_sched.add_argument("--calendar", default="Sun *-*-* 03:30:00", help="systemd OnCalendar schedule (default: weekly Sunday 03:30)")
+    sk_sched.add_argument("--review", action="store_true", help="separate review-only ingestion watcher and weekly timer")
     sk_sched.add_argument("--watch-dir", action="append", type=Path, default=[], metavar="DIR")
     sk_sched_act = sk_sched.add_mutually_exclusive_group()
     sk_sched_act.add_argument("--install", action="store_true", help="write and enable ~/.config/systemd/user/skill-drawer-maintain.timer")
@@ -234,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             or (args.skill_graph_command == "walk" and args.mark_used)
         ))
         or (cmd == "maintain" and not args.history)
+        or (cmd == "review" and args.publish)
         or (cmd == "schedule" and (args.install or args.remove))
         or getattr(args, "apply", False)
     )
@@ -373,6 +383,20 @@ def main(argv: list[str] | None = None) -> int:
                         min_score=args.min_score,
                     )
                     report = {"agent_tasks": full["agent_tasks"], "actions_applied": full["actions_applied"]} if args.next_tasks else full
+            elif cmd == "review":
+                from .review import publish, review
+
+                try:
+                    report = publish(state, args.publish) if args.publish else review(
+                        state, run=args.run, limit=args.limit, backend=args.model_backend)
+                except ImportError as exc:
+                    raise RuntimeError("review requires Cortex installed alongside skill-drawer") from exc
+            elif cmd == "schedule" and args.review:
+                from .review_schedule import schedule
+
+                if args.watch_dir:
+                    raise ValueError("use maintain --apply --watch-dir DIR to register upstream directories")
+                report = schedule(state, args.calendar, install=args.install, remove=args.remove)
             elif cmd == "schedule":
                 from .maintain import configure_schedule
 

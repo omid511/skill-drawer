@@ -1,0 +1,156 @@
+"""Semantic review integration with the optional Cortex runtime."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import cortex_synthesis_maintenance as fixtures
+from skill_drawer.drawer import create_skill_from_reports, import_skills
+from skill_drawer.graph import SkillGraph
+from skill_drawer.preflight import preflight
+from skill_drawer.review import publish, review
+from skill_drawer.reviewer import Reviewer
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.report = fixtures.SynthesisMaintenanceTests.reviewed_report(
+            'NewCache001', 'Reject samples containing automatic retries.')
+        self.path = self.state / 'posts' / self.report['id'] / 'report.json'
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps(self.report))
+        self.create = dict(action='create', name='cache-retries', use_when='auditing prompt cache retries',
+                           domain='ai-research', subcategory='evals',
+                           not_for='network debugging', reason='No existing workflow covers this check.')
+
+    def guide(self):
+        original = fixtures.SynthesisMaintenanceTests.reviewed_report('OldCache001', 'Measure cached tokens per request.')
+        path = self.path.parent.parent / original['id'] / 'report.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps(original))
+        made = create_skill_from_reports(self.state, 'cache-audit', [original], use_when='auditing prompt cache hits')
+        return Path(made['skill'])
+
+    def test_create_requires_current_approval_and_never_charges_for_discovery(self):
+        with patch.object(Reviewer, 'ask', return_value=(self.create, 'omp')) as ask:
+            self.assertEqual(review(self.state)['pending'], 1)
+            result = review(self.state, run=True)
+            self.assertEqual(result['reviewed'], 1)
+            self.assertEqual(review(self.state, run=True)['usage_runs'], [])
+            job = result['jobs']['report:yt:NewCache001']
+            query = 'Audit prompt cache retries'
+            self.assertEqual(preflight(self.state, query)['skills'], [])
+            made = publish(self.state, job['file'])
+            self.assertEqual(made['location'], 'ai-research/evals/cache-retries')
+            self.assertIn('Reject samples containing automatic retries.', Path(made['skill']).read_text())
+            self.assertEqual(preflight(self.state, query)['skills'], ['cache-retries'])
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                publish(self.state, job['file'])
+            self.assertEqual(ask.call_count, 1)
+
+    def test_changed_guide_invalidates_extension_and_only_current_decision_publishes(self):
+        guide = self.guide()
+        proposal = dict(action='extend', target='cache-audit', reason='Related cache measurement.',
+                        decisions={'yt:NewCache001#t1': dict(action='add', reason='Avoid retry bias.')})
+        with patch.object(Reviewer, 'ask', return_value=(proposal, 'omp')):
+            result = review(self.state, run=True, limit=1)
+            old = result['jobs']['report:yt:NewCache001']['file']
+            guide.write_text(guide.read_text() + '\nUse the staging dataset.\n')
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                publish(self.state, old)
+            result = review(self.state, run=True, limit=1)
+            new = result['jobs']['report:yt:NewCache001']['file']
+            self.assertNotEqual(old, new)
+            self.assertTrue(publish(self.state, new)['applied'])
+            self.assertIn('Use the staging dataset.', guide.read_text())
+            self.assertEqual(guide.read_text().count('Reject samples containing automatic retries.'), 1)
+            self.path.write_text(json.dumps({**self.report, 'admissions': {}}))
+            self.assertIn('drift:yt:NewCache001:cache-audit', review(self.state)['jobs'])
+
+    def test_invalid_claims_and_changed_admissions_do_not_publish(self):
+        guide = self.guide()
+        before = guide.read_bytes()
+        invalid = dict(action='extend', target='cache-audit', reason='Duplicate.', decisions={
+            'yt:NewCache001#t1': dict(action='covered', reason='Already present.', quote='Invented rule.')})
+        with patch.object(Reviewer, 'ask', return_value=(invalid, 'omp')):
+            result = review(self.state, run=True)
+            self.assertEqual(result['failed'], ['report:yt:NewCache001'])
+            self.assertEqual(result['jobs']['report:yt:NewCache001']['error'], 'coverage lacks an exact local citation')
+        def withdraw(packet):
+            self.path.write_text(json.dumps({**self.report, 'admissions': {}}))
+            return self.create, 'omp'
+        self.report['title'] = 'Changed evidence'
+        self.path.write_text(json.dumps(self.report))
+        with patch.object(Reviewer, 'ask', side_effect=withdraw):
+            self.assertEqual(review(self.state, run=True, limit=1)['failed'], ['report:yt:NewCache001'])
+        self.assertEqual(guide.read_bytes(), before)
+        self.assertEqual(list((self.state / 'skill-drawer/reviews').glob('?' * 64 + '.json')), [])
+
+    def test_upstream_review_includes_late_change_without_duplicate_bodies(self):
+        self.path.unlink()
+        src = self.state / 'source'
+        folder = src / 'layout-check'
+        folder.mkdir(parents=True)
+        path = folder / 'SKILL.md'
+        path.write_text('---\nname: layout-check\ndescription: Check rendering time.\n---\n' +
+                        'Measure rendering time.\n' * 240)
+        import_skills(self.state, [src], apply=True)
+        (self.state / 'skill-drawer/maintenance-config.json').write_text(json.dumps({'watch_dirs': [str(src)]}))
+        path.write_text(path.read_text() + 'Report cold and warm runs separately.\n')
+        with patch.object(Reviewer, 'ask', return_value=({'action': 'reconcile', 'reason': 'Add cold runs.'}, 'omp')) as ask:
+            review(self.state, run=True, limit=1)
+            packet = ask.call_args.args[0]
+            self.assertIn('+Report cold and warm runs separately.', packet['subject']['diff_from_installed'])
+            self.assertNotIn('body', packet['subject'])
+            self.assertEqual([g['slug'] for g in packet['neighbors']], ['layout-check'])
+
+    def test_only_changed_neighborhood_is_sent_and_no_scripts_are_read_into_prompts(self):
+        self.path.unlink()
+        review(self.state, run=True)
+        src = self.state / 'upstream'
+        for slug in ['check-latency', 'verify-paints', 'audit-fonts', 'count-pixels']:
+            folder = src / slug
+            (folder / 'scripts').mkdir(parents=True)
+            (folder / 'scripts' / 'tool.sh').write_text('private payload')
+            (folder / 'SKILL.md').write_text(f'---\nname: {slug}\ndescription: Check rendering time for {slug}.\n'
+                                            'sources: ["manual"]\n---\nMeasure the rendering time.\n')
+        import_skills(self.state, [src], apply=True)
+        with SkillGraph(self.state) as graph:
+            graph.sync()
+        with patch.object(Reviewer, 'ask', return_value=({'action': 'keep', 'reason': 'Distinct scope.'}, 'omp')) as ask:
+            result = review(self.state, run=True, limit=8)
+            self.assertEqual(result['reviewed'], 4)
+            for call in ask.call_args_list:
+                self.assertLessEqual(len(call.args[0]['neighbors']), 2)
+                self.assertNotIn('private payload', json.dumps(call.args[0]))
+            self.assertEqual(review(self.state, run=True)['reviewed'], 0)
+            self.assertEqual(ask.call_count, 4)
+
+    def test_exhausted_fallback_leaves_a_private_pending_job(self):
+        primary = subprocess.CompletedProcess(['omp'], 1, '', 'usage_limit_reached')
+        fallback = subprocess.CompletedProcess(['agy'], 3, '', 'private diagnostic: quota (429)')
+        with patch('subprocess.run', side_effect=[primary, fallback]) as launch:
+            result = review(self.state, run=True)
+            self.assertEqual(result['pending'], 1)
+            self.assertEqual(result['jobs']['report:yt:NewCache001']['error'], 'agy quota or rate limit reached')
+            self.assertNotIn('private diagnostic', json.dumps(result))
+            self.assertEqual(review(self.state, run=True)['usage_runs'], [])
+            self.assertEqual(launch.call_count, 2)
+
+    def test_quota_falls_back_once_and_malformed_content_does_not_switch_provider(self):
+        ok = subprocess.CompletedProcess(['agy'], 0, json.dumps({'result': '{"action":"hold","reason":"Conflict."}'}), '')
+        denied = subprocess.CompletedProcess(['omp'], 1, '', 'usage_limit_reached')
+        with patch('subprocess.run', side_effect=[denied, ok, ok]) as launch:
+            runner = Reviewer(self.state, 'auto', 2)
+            for _ in range(2):
+                self.assertEqual(runner.ask({'kind': 'guide'}), ({'action': 'hold', 'reason': 'Conflict.'}, 'agy'))
+            self.assertEqual([Path(c.args[0][0]).name for c in launch.call_args_list], ['omp', 'agy', 'agy'])
+            self.assertEqual([r['launches'] for r in runner.usage()], [1, 2])
+        with patch('ig_enrich._omp', return_value='{"action":"keep","action":"hold"}'), patch('ig_agy.launch') as agy:
+            with self.assertRaisesRegex(ValueError, 'invalid review JSON'):
+                Reviewer(self.state, 'auto', 1).ask({})
+            agy.assert_not_called()

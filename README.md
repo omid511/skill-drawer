@@ -37,6 +37,14 @@ Restart the harness after hook changes. The hooks read prompts locally and never
 - `--refine` returns proposed prose for review rather than replacing source instructions. `--force` archives the previous bundle under `skill-drawer/archive/` before replacing it. Include all contributing sources and reconcile local edits first.
 - Preview `skill-drawer maintain --watch-dir DIR`. It records a digest and queues changed approvals, missing evidence and upstream edits, including reference changes. `--apply` remembers the directory, archives superseded guides and compresses eligible material. `--import-new` does not replace existing guides. Reconcile changed bundles manually; matching copies clear the alert. `--consolidate-sprawl` requires matching procedures without protected links or assets. Review unresolved size warnings rather than cutting required steps.
 
+### Incremental semantic review
+
+With Cortex installed, `skill-drawer review` shows current jobs without launching a model. `skill-drawer review --run` checks up to three pending neighborhoods, saving advisory JSON beside the reported index under `skill-drawer/reviews/`. First pass baselines existing healthy guides. Later passes consider new or changed bundles, approved findings, evidence drift, registered upstream arrivals, conflicts, overlap and compression candidates. Unchanged completed reviews are reused.
+
+`skill-drawer schedule --review` previews a separate user service. Add `--install` to watch Cortex's reviewed database and Drawer's catalog and reconcile weekly; use `--remove` to stop it. Run `skill-drawer review --run` once at setup. This does not enable automatic publication or pruning. Review sends approved instructions, gaps and selected guide excerpts (subject plus at most two neighbors) to OMP, then sandboxed Antigravity plan mode on provider failure. No raw media or bundled scripts are attached. Inspect guide content before enabling. Manual runs accept `--model-backend omp` or `agy` and `--limit 1` through `8`. Budget checks occur between launches (40k tokens and $0.50 estimated OMP cost per pass; Antigravity uses account quota). Failed jobs remain pending with a one-hour cooldown.
+
+Read the proposal file before approving. `skill-drawer review --publish FILENAME` accepts the listed basename, not a path. Only unchanged `create` and `extend` proposals can publish. Verify the source and trigger, especially claims of equivalent meaning. Conflicts, compression, reorganization, merges and splits require manual judgment. Ordinary preflight and resolution never run the reviewer.
+
 ### Conditional specialists
 
 “Build a landing page” loads design guidance, not an experiment or a component catalog. “Build a landing page with scroll transitions” can load both design and motion. To offer a specialist without loading it by default, add a condition to the parent's frontmatter:
