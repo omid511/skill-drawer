@@ -12,8 +12,8 @@ _TASK_BREAK = re.compile(
     re.IGNORECASE,
 )
 _QUERY_EXCLUSION = re.compile(
-    r"(?:(?:^|(?<=[.!?;,\n]))\s*|\s+but\s+)"
+    r"(?:\bwithout\s+(?!changing\b|using\b|needing\b|adding\b)|(?:(?:^|(?<=[.!?;,\n]))\s*|\s+but\s+)"
     r"(?:not\s+(?!only\b|just\b|necessarily\b)|exclud(?:e|ing)\s+"
-    r"|(?:do not|don['’]t)\s+(?:include|recommend|suggest|use)\s+)([^.!?;,\n]+)",
+    r"|(?:do not|don['’]t)\s+(?:include|recommend|suggest|use)\s+))([^.!?;,\n]+)",
     re.IGNORECASE,
 )

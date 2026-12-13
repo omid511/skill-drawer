@@ -1,6 +1,6 @@
 # Skill Drawer
 
-Keep a large local collection of agent procedures outside the model's permanent context. One small router handles explicit lookups. Optional turn-start hooks attach a relevant guide, or two for separate tasks. Long procedures stay in files until the agent reads the relevant branch.
+Keep a large local collection of agent procedures outside the model's permanent context. One small router handles explicit lookups. Optional turn-start hooks attach a relevant guide, or two for separate tasks or an explicitly requested specialization. Long procedures stay in files until the agent reads the relevant branch.
 
 ## Install
 
@@ -9,7 +9,7 @@ Python 3.11+ on Linux. From this checkout:
 ```sh
 uv tool install --editable .
 skill-drawer import ./skills                 # preview placement and conflicts
-skill-drawer import ./skills --apply         # install the bundled research guide
+skill-drawer import ./skills --apply         # install the bundled research and frontend guides
 skill-drawer export-router --install-harnesses
 skill-drawer resolve --no-mark-used -- research-engine
 printf '%s' 'Plan a literature review on forecast instability' | skill-drawer preflight --format json
@@ -29,6 +29,16 @@ Install only the router as a native skill. With OMP, copy `integrations/skill-dr
 
 Restart the harness after hook changes. The hooks read prompts locally and never execute bundled scripts. Only import reviewed folders: import copies the directory including symlink targets. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` requires exact manual lookup. Use `tags: ["trigger:literature review", "trigger:research gap"]` for broad skills to require a coherent group of terms. Names must be unique; a subcategory holds five skills and a domain six subcategories. Import skips existing entries. After editing managed files use `skill-drawer drawers --rebuild` and `skill-drawer graph build`.
 
+### Conditional specialists
+
+“Build a landing page” loads design guidance, not an experiment or a component catalog. “Build a landing page with scroll transitions” can load both design and motion. To offer a specialist without loading it by default, add a condition to the parent's frontmatter:
+
+```yaml
+branches: ["button-design: CTA styling or interaction states"]
+```
+
+Give the child its own specific triggers. In `trigger:button animate|animation|transition`, require `button` and one of the alternatives. Up to four optional pointers appear with an exact read-only lookup; missing, unsourced and user-only targets are omitted. Links are directional and refreshed on graph build. Existing installations keep their own copies on import: review and merge changed triggers in managed guides before rebuilding. For private landing-page experiment guides use explicit cues such as `trigger:ab test landing` or `trigger:landing experiment`, not the page name alone.
+
 ## Verify
 
 ```sh
@@ -38,6 +48,7 @@ bun test ./test_skill_preflight_context.ts      # installed OMP extension
 python -m eval_skill_preflight --split research # after importing the bundled guide
 python -m eval_skill_preflight --split all      # requires the original curated local collection
 python -m eval_skill_navigation --manifest retrieval_scenarios.json --retrieval-only
+python -m eval_skill_navigation --manifest hierarchy_holdout.json --retrieval-only
 ```
 
 `--retrieval-only` restricts fresh sessions to local guide reads and literal read-only drawer/graph queries, then requires `READY` rather than an answer. Don't install `integrations/retrieval-only.ts` as a normal hook. Use `--arm none` for native reads without the drawer or `--arm oracle` to inject the expected eligible guides and saved items, not the references. Run the oracle with the optional Cortex environment for saved items. `summary.end_to_end` keeps invalid sessions in the denominator. A clean case requires all expected guides, branch references and specified knowledge, without unexpected guides. This measures delivery, not task performance.

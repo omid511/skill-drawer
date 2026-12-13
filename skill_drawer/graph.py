@@ -66,9 +66,22 @@ _TOPIC_ONLY = {"frontend", "backend", "ui"}
 
 
 def _scope_terms(text: str) -> set[str]:
+    text = re.sub(r"\ba/b\b", "ab", text, flags=re.I)
     # Match singular/plural scope phrases such as rectangular button(s).
-    return {term.removesuffix("s") if len(term) > 3 and not term.endswith("ss") else term
-            for term in _terms(text.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS}
+    terms = _terms(text.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
+    terms.update(re.findall(r"\b(?:make|need|want)\b", text.lower()))
+    return {term.removesuffix("s") if len(term) > 3 and not term.endswith("ss") else term for term in terms}
+
+
+def _trigger_groups(text: str) -> list[set[str]]:
+    # Each word is required; alternatives within a word share one position.
+    groups = []
+    for word in text.translate(_TERM_SEPARATORS).split():
+        terms = _scope_terms(word.replace("|", " "))
+        if terms:
+            groups.append(terms)
+    return groups
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS skills (
@@ -249,7 +262,7 @@ class SkillGraph:
 
             # Refresh inferred bridges and inferred edges cleanly (keep manual/explicit edges)
             self.db.execute("DELETE FROM bridges WHERE origin='inferred'")
-            self.db.execute("DELETE FROM edges WHERE origin='inferred'")
+            self.db.execute("DELETE FROM edges WHERE origin IN ('inferred', 'branch')")
 
             for rec in records:
                 for dom, score, origin in self._secondary_domains(rec):
@@ -268,6 +281,15 @@ class SkillGraph:
                             dst = str(raw_dst).strip().lower()
                             if dst in active_slugs and dst != rec.slug:
                                 self._upsert_edge(rec.slug, dst, rel, 1.0, "frontmatter", "explicit", now)
+                # Conditional pointers are directed, never inferred or traversed by BFS.
+                branches = rec.frontmatter.get("branches")
+                if isinstance(branches, list):
+                    for branch in branches:
+                        dst, _, condition = str(branch).partition(":")
+                        dst = dst.strip()
+                        condition = " ".join(condition.split())
+                        if dst in active_slugs and dst != rec.slug and condition:
+                            self._upsert_edge(rec.slug, dst, "branch", 1.0, condition[:100], "branch", now)
 
             # Infer pairwise overlaps, conflicts, and sparse top-3 complements per skill (keeps edges O(N))
             feats = [
@@ -448,6 +470,13 @@ class SkillGraph:
                 domain_bridges[row["slug"]].add(row["domain"])
 
         @cache
+        def branches(slug: str) -> dict[str, str]:
+            return {dst: reason for dst, reason in self.db.execute(
+                "SELECT dst, reason FROM edges WHERE src=? AND relation='branch' ORDER BY dst", (slug,)
+            ) if dst in all_rows and all_rows[dst]["invocation"] == "model"
+                and all_rows[dst]["sources_json"] != "[]" and self._resolve_supersedes(dst)[0] == dst}
+
+        @cache
         def rank_inputs(slug: str):
             row = all_rows[slug]
             excluded = _EXCLUDED_USE.search(row["description"])
@@ -458,7 +487,7 @@ class SkillGraph:
                 exclusions = [part for clause in _EXCLUSION_CLAUSES.split(text)
                               if len(part := _scope_terms(clause)) >= 2]
             tags = json.loads(row["tags_json"])
-            cues = [_scope_terms(tag[8:]) for tag in tags if tag.startswith("trigger:")]
+            cues = [_trigger_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
             keywords = " ".join(tag.removeprefix("trigger:") for tag in tags)
             triggers = f"{slug} {description}" if curated_only else f"{slug} {description} {keywords}"
             return (_terms(triggers.translate(_TERM_SEPARATORS)), _terms(slug), _terms(description),
@@ -476,7 +505,7 @@ class SkillGraph:
                         and _SAVED_ARTIFACT.search(query) and not _PROCEDURE.search(query)):
                     return []
             # Taxonomy tags can boost a match, but can't identify the task on their own.
-            scope = _scope_terms(query) if curated_only else set()
+            scope = _scope_terms(query)
             distinct = _terms(query.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
             if len(distinct) < 2:
                 return []
@@ -486,13 +515,17 @@ class SkillGraph:
                 triggers, slug_terms, description_terms, tag_terms, exclusions, cues = rank_inputs(slug)
                 if any(exclusion <= scope for exclusion in exclusions):
                     continue
-                if curated_only and cues:
+                if cues:
                     # Broad guides opt in to coherent term groups rather than arbitrary pairs.
-                    hits = set().union(*(cue for cue in cues if len(cue) >= 2 and cue <= scope))
+                    hits = set()
+                    for cue in cues:
+                        if len(cue) >= 2 and all(not group.isdisjoint(scope) for group in cue):
+                            for group in cue:
+                                hits.update(group & scope)
                 else:
                     hits = distinct & triggers
-                if curated_only:
-                    hits -= _TOPIC_ONLY
+                    if curated_only:
+                        hits -= _TOPIC_ONLY
                 if len(hits) < 2:
                     continue
                 score = (
@@ -506,6 +539,19 @@ class SkillGraph:
                 matches.append((round(score, 2), slug, hits))
             return sorted(matches, key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
 
+        def linked_matches(query: str) -> list[tuple[float, str, set[str]]]:
+            matches = rank(query)
+            if max_nodes > 1 and len(matches) > 1:
+                # Within a clause, require independent evidence and an authored link.
+                _, first, hits = matches[0]
+                for candidate in matches[1:]:
+                    _, other, extra = candidate
+                    if hits - extra and extra - hits and (
+                        other in branches(first) or first in branches(other)
+                    ):
+                        return [matches[0], candidate]
+            return matches[:1]
+
         if exact in all_rows:
             seeds = [(100.0, exact, set())]
         elif curated_only:
@@ -516,9 +562,9 @@ class SkillGraph:
             long_prompt = len(query_or_slug) > 240
             winners = []
             seeds = []
-            # shortcut: explicit clause breaks only; extend if real prompts need implicit intent splits.
+            # Separate clauses can request unrelated skills.
             if long_prompt or (max_nodes > 1 and len(clauses) > 1):
-                winners = [matches[0] for clause in dict.fromkeys(clauses) if (matches := rank(clause))]
+                winners = [match for clause in dict.fromkeys(clauses) for match in linked_matches(clause)]
                 winners.sort(key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
             if max_nodes > 1 and winners:
                 primary = winners[0]
@@ -527,7 +573,7 @@ class SkillGraph:
                         seeds = [primary, other]
                         break
             if not seeds:
-                seeds = winners[:1] if long_prompt else rank(query_or_slug)[:1]
+                seeds = winners[:1] if long_prompt else linked_matches(query_or_slug)
         else:
             seeds = rank(query_or_slug)
 
@@ -667,6 +713,8 @@ class SkillGraph:
                 "sha256": row["sha256"],
                 "path": row["path"],
                 "edges": node["edges_out"][:6],
+                "branches": {dst: reason for dst, reason in branches(row["slug"]).items()
+                             if dst not in selected and dst not in conflict_set} if can_load_full else {},
             })
 
         self._mark_used(used_slugs)
@@ -941,6 +989,7 @@ class SkillGraph:
                             "scripts": [str(skill_dir / rel) for rel in node["scripts"]],
                             "references": [str(skill_dir / rel) for rel in node["references"]],
                             "body": body.strip(),
+                            "branches": node["branches"],
                         })
                         allocated_tokens += tokens
                         continue
@@ -1019,6 +1068,14 @@ def format_resolved_markdown(payload: dict, *, compact: bool = False) -> str:
                 paths.append(f"`{name}`")
             if paths:
                 lines.extend(("", f"**{label}:** " + ", ".join(paths)))
+        lines.append("")
+    branches = {slug: condition for sk in payload["loaded"]
+                for slug, condition in sk.get("branches", {}).items()}
+    if branches:
+        lines.append("## Optional specialists (not loaded)")
+        lines.append("Only for a matching need: `skill-drawer resolve --no-mark-used --hops 0 --max-nodes 1 -- SLUG`")
+        for slug, condition in list(branches.items())[:4]:
+            lines.append(f"- {condition}: `{slug}`")
         lines.append("")
 
     if payload["neighbors"]:

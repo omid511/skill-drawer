@@ -401,6 +401,47 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                         self.assertEqual([skill["slug"] for skill in manual["loaded"]], [canonical] if canonical else [])
                 self.assertEqual(graph.resolve("Calibrate studio luminance")["loaded"], [])
 
+    def test_conditional_specialists_are_not_automatic_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            branches = ["leaf: detailed finish", "absent: missing", "manual: restricted",
+                        "private: unsourced", "old: replaced", "rival: incompatible"]
+            parent = _write_drawer_skill(
+                state, "frontend", "visual-design", "studio",
+                description="Plan an exhibition.", body="Select the exhibits.",
+                extra_fm=f'sources: ["brief"]\nbranches: {json.dumps(branches)}\n',
+            )
+            for name in ("leaf", "manual", "private", "old", "rival"):
+                fm = '' if name == "private" else 'sources: ["handbook"]\n'
+                if name == "leaf":
+                    fm += 'tags: ["trigger:paper|fabric finishes|samples"]\n'
+                if name == "manual":
+                    fm += "invocation: user\n"
+                _write_drawer_skill(state, "frontend", "ui-engineering", name,
+                                    description="Choose paper finishes." if name == "leaf" else name,
+                                    body="Compare paper samples.", extra_fm=fm)
+            with SkillGraph(state) as graph:
+                graph.sync()
+                graph.add_link("studio", "conflicts_with", "rival")
+                graph.add_link("manual", "supersedes", "old")
+                basic = preflight(state, "Plan an exhibition")
+                self.assertEqual(basic["skills"], ["studio"])
+                self.assertIn("detailed finish: `leaf`", basic["notes"])
+                self.assertNotIn("Compare paper samples", basic["notes"])
+                direct = graph.resolve("studio", hops=0, max_nodes=1, mark_used=False)
+                self.assertEqual(direct["loaded"][0]["branches"], {"leaf": "detailed finish"})
+                mixed = preflight(state, "Plan an exhibition with paper finishes")
+                self.assertCountEqual(mixed["skills"], ["studio", "leaf"])
+                self.assertNotIn("detailed finish", mixed["notes"])
+                self.assertEqual(preflight(state, "Choose paper finishes")["skills"], ["leaf"])
+                self.assertEqual(preflight(state, "Compare fabric samples")["skills"], ["leaf"])
+                self.assertEqual(preflight(state, "Compare fabric and paper")["skills"], [])
+                long_brief = "Here is some background. " * 12 + "Plan an exhibition with fabric samples."
+                self.assertCountEqual(preflight(state, long_brief)["skills"], ["studio", "leaf"])
+                parent.write_text(parent.read_text().replace(json.dumps(branches), "[]"))
+                graph.sync()
+                self.assertNotIn("`leaf`", preflight(state, "Plan an exhibition")["notes"])
+
     def test_scoped_triggers_and_revoked_automatic_access(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
