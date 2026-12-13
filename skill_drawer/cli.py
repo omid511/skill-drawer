@@ -27,7 +27,6 @@ from .drawer import (
     rebuild_indexes,
 )
 from .graph import RELATIONS as SKILL_RELATIONS, SkillGraph, format_resolved_markdown
-from .maintain import configure_schedule, maintenance_history, run_maintenance
 from .preflight import INPUT_LIMIT, render_preflight
 
 
@@ -343,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 report = resolved
             elif cmd == "maintain":
+                from .maintain import maintenance_history, run_maintenance
+
                 if args.history:
                     report = maintenance_history(state)
                 else:
@@ -355,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     report = {"agent_tasks": full["agent_tasks"], "actions_applied": full["actions_applied"]} if args.next_tasks else full
             elif cmd == "schedule":
+                from .maintain import configure_schedule
+
                 report = configure_schedule(
                     state, calendar=args.calendar, watch_dirs=args.watch_dir,
                     install=args.install, remove=args.remove,

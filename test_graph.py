@@ -322,6 +322,37 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             self.assertEqual(preflight(state, question)["skills"], [])
             self.assertEqual(preflight(state, question + " Compare the alternatives.")["skills"],
                              ["layout-transitions"])
+            topic = "I need videos showing how to use React animation for layout transitions. Which site did I save?"
+            self.assertEqual(preflight(state, topic)["skills"], [])
+            for prompt in (
+                "Compare React animation options and find the saved collection of fonts.",
+                "Which saved font library was that? Then compare React animation options.",
+                "Compare React animation options. Also find the saved font tool.",
+                "Choose layout transitions and tell me which saved tool has free fonts.",
+            ):
+                with self.subTest(prompt=prompt):
+                    self.assertEqual(preflight(state, prompt)["skills"], ["layout-transitions"])
+
+    def test_scoped_examples_keep_shared_checks_and_manual_guide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            _write_drawer_skill(
+                state, "frontend", "ui-engineering", "layout-transitions",
+                description="Choose transitions for layout changes.",
+                body="Always check focus.\n<!-- when: scroll -->\nCheck reverse scrolling.\n<!-- end -->\n"
+                     "<!-- when: button -->\nKeep the hit area still.\n<!-- end -->\nCheck reduced motion.",
+                extra_fm='sources: ["local"]\n',
+            )
+            with SkillGraph(state) as graph:
+                graph.sync()
+                full = graph.resolve("layout-transitions", hops=0, mark_used=False)["loaded"][0]["body"]
+            self.assertIn("reverse scrolling", full)
+            self.assertIn("hit area", full)
+            notes = preflight(state, "Choose layout transitions for buttons, not scroll effects.")["notes"]
+            self.assertIn("check focus", notes)
+            self.assertIn("reduced motion", notes)
+            self.assertIn("hit area", notes)
+            self.assertNotIn("reverse scrolling", notes)
 
     def test_preflight_hydrates_distinct_tasks_without_expanding_single_task(self):
         with tempfile.TemporaryDirectory() as tmp:

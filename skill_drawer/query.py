@@ -8,7 +8,8 @@ _CONVERSATIONAL_TERMS = frozenset(
 )
 _TASK_BREAK = re.compile(
     r"[.!?;]\s+|\n+|(?:,\s*|\s+)(?:(?:and )?then|and also|also)\s+"
-    r"|\band\s+(?=(?:check|verify|audit|rewrite|translate|review|design|implement|test|fix|map)\b)",
+    r"|\band\s+(?=(?:check|verify|audit|rewrite|translate|review|design|implement|test|fix|map|"
+    r"find|retrieve|look up|tell me|which|what|build|create|plan|compare)\b)",
     re.IGNORECASE,
 )
 _QUERY_EXCLUSION = re.compile(

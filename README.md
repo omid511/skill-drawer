@@ -21,7 +21,7 @@ The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/
 
 ## Connect an agent
 
-Install only the router as a native skill. With OMP, copy `integrations/skill-drawer-preflight.ts` to `~/.omp/agent/extensions/` and `integrations/omp-rule.md` to `~/.omp/agent/rules/skill-drawer-navigation.md`. The extension uses `~/.local/bin/skill-drawer`, drops past notes when a new user turn starts, and times out after 1.5 seconds. For Antigravity, copy `integrations/agy-rule.md` to `~/.gemini/config/rules/skill-drawer-navigation.md` and merge this entry into `~/.gemini/config/hooks.json` (use the absolute executable path):
+Install only the router as a native skill. With OMP, copy `integrations/skill-drawer-preflight.ts` to `~/.omp/agent/extensions/` and `integrations/omp-rule.md` to `~/.omp/agent/rules/skill-drawer-navigation.md`. The extension uses `~/.local/bin/skill-drawer` with a 1.5 second timeout. Bare continuations like “keep going” reuse the current note without another lookup; a new request starts clean, even if it has no matches. For Antigravity, copy `integrations/agy-rule.md` to `~/.gemini/config/rules/skill-drawer-navigation.md` and merge this entry into `~/.gemini/config/hooks.json` (use the absolute executable path):
 
 ```json
 {"skill-drawer-preflight":{"PreInvocation":[{"type":"command","command":"skill-drawer preflight --format agy-hook","timeout":2}]}}
@@ -38,6 +38,8 @@ branches: ["button-design: CTA styling or interaction states"]
 ```
 
 Give the child its own specific triggers. In `trigger:button animate|animation|transition`, require `button` and one of the alternatives. Up to four optional pointers appear with an exact read-only lookup; missing, unsourced and user-only targets are omitted. Links are directional and refreshed on graph build. Existing installations keep their own copies on import: review and merge changed triggers in managed guides before rebuilding. For private landing-page experiment guides use explicit cues such as `trigger:ab test landing` or `trigger:landing experiment`, not the page name alone.
+
+For optional examples only, wrap a block between `<!-- when: scroll gallery -->` and `<!-- end -->` on their own lines. Automatic loading shows this block when either term matches. Leave requirements and checks outside blocks. Manual resolution returns the whole guide. A separate request to find a saved item does not replace a procedure. With a compatible Cortex index, explicit saved-item lookups can also return a single unambiguous two-term match when stronger matches are absent.
 
 ## Verify
 

@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import time
 from collections import defaultdict
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 from .query import _CONVERSATIONAL_TERMS, _TASK_BREAK, _QUERY_EXCLUSION
@@ -52,12 +52,15 @@ _EXCLUDED_USE = re.compile(
 )
 _TERM_SEPARATORS = str.maketrans("-_", "  ")
 _EXCLUSION_CLAUSES = re.compile(r"[,;]|\bor\b", re.IGNORECASE)
-_SAVED_LOOKUP = re.compile(r"\b(?:what|which|find|pull|look up|retrieve)\b", re.I)
-_SAVED_ARTIFACT = re.compile(r"\b(?:tools?|projects?|components?|library|libraries|kits?|collections?|records?)\b", re.I)
-_SAVED_CUE = re.compile(r"\b(?:saved|saves|bookmarked)\b", re.I)
+_SAVED_LOOKUP = re.compile(r"\b(?:what|which|where|find|pull|look up|retrieve|looking for|was there)\b", re.I)
+_SAVED_CUE = re.compile(r"\b(?:saved|saves|bookmarks?|bookmarked|did (?:i|we) save)\b", re.I)
+_REQUEST = re.compile(
+    r"^(?:(?:also|please|help me|can you|could you|i need to|i want to)\s+)*"
+    r"(?:how to|build|choose|create|design|make|plan|map|rewrite|translate|review|audit|constrain|fix|run|test|check|verify)\b", re.I,
+)
 _PROCEDURE = re.compile(
     r"\b(?:compare|evaluate|choose between|weigh|integrate|implement|configure|walk me through|"
-    r"how (?:to|(?:do|can|should|would) (?:we|i|you)))\b", re.I,
+    r"how (?:do|can|should|would) (?:we|i|you))\b", re.I,
 )
 _TASK_ASIDE = re.compile(
     r"^there (?:is|are) no\b|\b(?:i|we) (?:may|might|could)\b.*\blater\b", re.IGNORECASE,
@@ -81,6 +84,61 @@ def _trigger_groups(text: str) -> list[set[str]]:
         if terms:
             groups.append(terms)
     return groups
+
+
+def _intent_queries(clauses: list[str], query: str) -> tuple[str, str]:
+    """Keep independent instructions out of the saved search and vice versa."""
+    if not (_SAVED_CUE.search(query) and _SAVED_LOOKUP.search(query)):
+        return query, query
+    procedures, search = [], []
+    for clause in clauses:
+        if _REQUEST.match(clause.strip()) or _PROCEDURE.search(clause):
+            procedures.append(clause)
+        else:
+            search.append(clause)
+    if not procedures:
+        return "", query
+    lookup = ". ".join(search)
+    # A follow-up like "compare them" still needs its antecedent.
+    generic = {"compare", "evaluate", "weigh", "option", "alternative", "them", "those", "these"}
+    if _SAVED_CUE.search(lookup) and any(len(_scope_terms(p) - generic) >= 2 for p in procedures):
+        return ". ".join(procedures), lookup
+    return query, query
+
+
+_OPTIONAL_SECTION = re.compile(r"^<!-- when: ([^\n]+) -->\n(.*?)^<!-- end -->\n?", re.M | re.S)
+
+
+def _guide_body(body: str, query: str | None) -> str:
+    if "<!-- when:" not in body:
+        return body.strip()
+    scope = _scope_terms(_QUERY_EXCLUSION.sub(" ", query)) if query else None
+
+    def select(section: re.Match) -> str:
+        if scope is None or not scope.isdisjoint(_scope_terms(section[1])):
+            return section[2]
+        return ""
+
+    return _OPTIONAL_SECTION.sub(select, body).strip()
+
+
+@lru_cache(maxsize=256)
+def _rank_inputs(slug: str, description: str, tags_json: str, subcategory: str, curated_only: bool):
+    """Cache catalog metadata only, never prompts or selections."""
+    excluded = _EXCLUDED_USE.search(description)
+    exclusions = []
+    if excluded:
+        if curated_only:
+            text = description[excluded.end():].split(".", 1)[0]
+            exclusions = [part for clause in _EXCLUSION_CLAUSES.split(text)
+                          if len(part := _scope_terms(clause)) >= 2]
+        description = description[:excluded.start()]
+    tags = json.loads(tags_json)
+    cues = [_trigger_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
+    keywords = " ".join(tag.removeprefix("trigger:") for tag in tags)
+    triggers = f"{slug} {description}" if curated_only else f"{slug} {description} {keywords}"
+    return (_terms(triggers.translate(_TERM_SEPARATORS)), _terms(slug), _terms(description),
+            _terms(f"{keywords} {subcategory}"), exclusions, cues)
 
 
 _SCHEMA = """
@@ -476,23 +534,6 @@ class SkillGraph:
             ) if dst in all_rows and all_rows[dst]["invocation"] == "model"
                 and all_rows[dst]["sources_json"] != "[]" and self._resolve_supersedes(dst)[0] == dst}
 
-        @cache
-        def rank_inputs(slug: str):
-            row = all_rows[slug]
-            excluded = _EXCLUDED_USE.search(row["description"])
-            description = row["description"][:excluded.start()] if excluded else row["description"]
-            exclusions = []
-            if curated_only and excluded:
-                text = row["description"][excluded.end():].split(".", 1)[0]
-                exclusions = [part for clause in _EXCLUSION_CLAUSES.split(text)
-                              if len(part := _scope_terms(clause)) >= 2]
-            tags = json.loads(row["tags_json"])
-            cues = [_trigger_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
-            keywords = " ".join(tag.removeprefix("trigger:") for tag in tags)
-            triggers = f"{slug} {description}" if curated_only else f"{slug} {description} {keywords}"
-            return (_terms(triggers.translate(_TERM_SEPARATORS)), _terms(slug), _terms(description),
-                    _terms(f"{keywords} {row['subcategory']}"), exclusions, cues)
-
         rankable = [(slug, row, bool(domain and row["domain"] != domain))
                     for slug, row in all_rows.items()
                     if (not domain or row["domain"] == domain or domain in domain_bridges.get(slug, ()))]
@@ -500,10 +541,6 @@ class SkillGraph:
         def rank(query: str) -> list[tuple[float, str, set[str]]]:
             if curated_only:
                 query = _QUERY_EXCLUSION.sub(" ", query)
-                # Naming a saved item needs only knowledge; choosing or using it can need both.
-                if (_SAVED_CUE.search(query) and _SAVED_LOOKUP.search(query)
-                        and _SAVED_ARTIFACT.search(query) and not _PROCEDURE.search(query)):
-                    return []
             # Taxonomy tags can boost a match, but can't identify the task on their own.
             scope = _scope_terms(query)
             distinct = _terms(query.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
@@ -512,7 +549,9 @@ class SkillGraph:
             terms = _terms(query) - _CONVERSATIONAL_TERMS
             matches = []
             for slug, row, via_bridge in rankable:
-                triggers, slug_terms, description_terms, tag_terms, exclusions, cues = rank_inputs(slug)
+                triggers, slug_terms, description_terms, tag_terms, exclusions, cues = _rank_inputs(
+                    slug, row["description"], row["tags_json"], row["subcategory"], curated_only,
+                )
                 if any(exclusion <= scope for exclusion in exclusions):
                     continue
                 if cues:
@@ -559,7 +598,12 @@ class SkillGraph:
             clauses = [part for part in parts if not _TASK_ASIDE.search(part)]
             if len(clauses) != len(parts):
                 query_or_slug = ". ".join(clauses)
-            long_prompt = len(query_or_slug) > 240
+            procedure, query_or_slug = _intent_queries(clauses, query_or_slug)
+            if not procedure:
+                clauses = []
+            elif procedure != query_or_slug:
+                clauses = _TASK_BREAK.split(procedure)
+            long_prompt = len(procedure) > 240
             winners = []
             seeds = []
             # Separate clauses can request unrelated skills.
@@ -573,7 +617,7 @@ class SkillGraph:
                         seeds = [primary, other]
                         break
             if not seeds:
-                seeds = winners[:1] if long_prompt else linked_matches(query_or_slug)
+                seeds = winners[:1] if long_prompt else linked_matches(procedure)
         else:
             seeds = rank(query_or_slug)
 
@@ -930,6 +974,8 @@ class SkillGraph:
                 row = self.db.execute("SELECT sources_json FROM skills WHERE slug=?", (skill["slug"],)).fetchone()
                 related.update(json.loads(row["sources_json"]))
         with KnowledgeGraph(self.state, read_only=True) as kg:
+            if preflight and _SAVED_CUE.search(query) and getattr(kg, "supports_fallback", False):
+                return kg.find(query, compact=True, related_sources=related, fallback=True)["matches"]
             return kg.find(query if preflight else query[:240], compact=True, related_sources=related)["matches"]
 
     def resolve(
@@ -988,7 +1034,7 @@ class SkillGraph:
                             "directory": str(skill_dir),
                             "scripts": [str(skill_dir / rel) for rel in node["scripts"]],
                             "references": [str(skill_dir / rel) for rel in node["references"]],
-                            "body": body.strip(),
+                            "body": _guide_body(body, task if preflight and task != node["slug"] else None),
                             "branches": node["branches"],
                         })
                         allocated_tokens += tokens

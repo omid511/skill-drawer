@@ -94,6 +94,8 @@ class CortexIntegrationTests(unittest.TestCase):
                 self.assertEqual(preflight(state, denied)["knowledge"], ["Jitter"])
                 storage_paraphrase = "Need an S3-compatible bucket where outbound transfer won't add a fee."
                 self.assertEqual(preflight(state, storage_paraphrase)["knowledge"], ["Cloudflare R2"])
+                self.assertEqual(preflight(state, "Which saved tool supports real-time collaboration?")["knowledge"],
+                                 ["Jitter"])
                 res = sg.resolve("react scroll animation", domain="frontend")
                 self.assertEqual(len(res["knowledge_matches"]), 1)
                 self.assertEqual(res["knowledge_matches"][0]["label"], "Motion")

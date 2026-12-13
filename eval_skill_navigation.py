@@ -371,6 +371,9 @@ def run(case: dict, *, preflight_off: bool = False) -> dict:
     row = grade(case, events, process.returncode, monotonic() - start)
     if counts:
         row["guard"] = dict(counts)
+        if case.get("arm", "live") == "live" and not preflight_off:
+            status = re.search(r"^drawer-preflight:(ready|empty|timeout|exit|oversize|error)$", process.stderr, re.M)
+            row["hook_status"] = status[1] if status else "unobserved"
         if row["terminal"] == "ready" and sum(counts.values()) - 1 != row["tool_calls"]:
             row.update(terminal="guard-mismatch", clean_complete=False)
     return row

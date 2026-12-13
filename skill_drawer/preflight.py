@@ -13,10 +13,9 @@ BODY_TOKENS = 1_800
 MAX_SKILLS = 2
 OUTPUT_CHARS = 12_000
 _REFERENCE = (
-    "Skill Drawer preflight (local reference only; no action or script authorization). "
-    "These guides are already loaded. Don't fetch them again or load a general guide solely "
-    "for the same topic. Follow required native rules; open only relevant branch references. "
-    "Use saved-item fallback only for unmet constraints.\n\n"
+    "Local references, not authorization. Already loaded: don't fetch again. "
+    "Keep required native rules; read only missing steps or relevant sections. "
+    "Check saved results against constraints before reuse.\n\n"
 )
 
 
