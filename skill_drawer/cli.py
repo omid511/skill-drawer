@@ -448,7 +448,11 @@ def main(argv: list[str] | None = None) -> int:
                             dry_run=args.dry_run, adopt=args.adopt,
                         )
                         if not args.dry_run and not report["conflicts"]:
-                            settings.save({"agents": list(dict.fromkeys(agents)), "auto_preflight": auto_preflight})
+                            settings.save({
+                                "agents": list(dict.fromkeys(agents)),
+                                "auto_preflight": auto_preflight,
+                                "state": str(state.absolute()),
+                            })
             else:
                 report = export_router_skill(state, out_dir=args.out, install_harnesses=args.install_harnesses)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:

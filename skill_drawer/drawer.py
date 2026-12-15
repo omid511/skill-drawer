@@ -2307,7 +2307,11 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
             adopt=True,
         )
         if not integration_report["conflicts"] and agents:
-            settings.save({"agents": list(dict.fromkeys(agents)), "auto_preflight": cfg["auto_preflight"]})
+            settings.save({
+                "agents": list(dict.fromkeys(agents)),
+                "auto_preflight": cfg["auto_preflight"],
+                "state": str(state.absolute()),
+            })
         installed_links = list(integration_report.get("changes", []))
 
     result = {

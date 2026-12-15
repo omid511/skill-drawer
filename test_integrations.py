@@ -83,7 +83,13 @@ class IntegrationTests(unittest.TestCase):
 
         # Adding a brand-new T3 profile later is picked up by sync_installed()
         p3 = self._make_t3_profile("profile-ccc", share_skills=True)
-        settings.save({"agents": ["agy"], "auto_preflight": True})
+        settings.save({"agents": ["agy"], "auto_preflight": True, "state": str(self.state)})
+        # Running sync_installed for a different/temp state must NOT touch global harness configs
+        other_state = self.home / "scratch-state"
+        other_state.mkdir()
+        self.assertIsNone(integrations.sync_installed(other_state, executable=self.exe))
+        self.assertFalse((p3 / "hooks.json").exists())
+
         synced = integrations.sync_installed(self.state, executable=self.exe)
         self.assertIsNotNone(synced)
         self.assertEqual(synced["conflicts"], [])

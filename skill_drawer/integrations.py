@@ -528,12 +528,16 @@ def uninstall(*, dry_run: bool = False) -> dict:
 
 
 def sync_installed(state: Path, *, executable: Path | None = None, adopt: bool = False) -> dict | None:
-    """Re-sync managed integrations if an ownership ledger already exists."""
+    """Re-sync managed integrations if an ownership ledger already exists for this state."""
     if not _ledger_path().exists():
         return None
     from . import settings
 
     cfg = settings.load()
+    default_state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ig-sync"
+    configured_state = Path(cfg["state"]) if cfg["state"] else default_state
+    if state.resolve() != configured_state.resolve():
+        return None
     agents = cfg["agents"] or detect()
     if not agents:
         return None
