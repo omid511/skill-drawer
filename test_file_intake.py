@@ -1,10 +1,12 @@
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from skill_drawer.drawer import create_skill_from_scripts, drawer_root
+from skill_drawer.drawer import _build_from_scripts, create_skill_from_scripts, drawer_root
 
 
 class FileIntakeTests(unittest.TestCase):
@@ -44,6 +46,8 @@ class FileIntakeTests(unittest.TestCase):
         alias.symlink_to(readme)
 
         result = self.create(readme, alias, notes, script, readme)
+        self.assertFalse(result["created"])
+        self.assertTrue(result["staged"])
         skill = Path(result["skill"])
         self.assertEqual(result["scripts"], ["scripts/audit"])
         self.assertEqual(result["references"], ["references/README.md", "references/NOTES", "references/script-reference.md"])
@@ -63,7 +67,7 @@ class FileIntakeTests(unittest.TestCase):
         original = self.source("original/check.sh", b"#!/bin/sh\n# Verify the report.\n")
         different = self.source("different/check.sh", b"#!/bin/sh\n# Verify account totals.\n")
         inventory = self.source("script-reference.md", b"# User-owned notes\n")
-        skill = Path(self.create(original)["skill"])
+        skill = Path(_build_from_scripts(self.state, "audit-exports", [original], domain="devops")["skill"])
         before = skill.read_bytes()
         for inputs, collision in (((original, different), "scripts/check.sh"), ((original, inventory), "references/script-reference.md")):
             with self.subTest(collision=collision), self.assertRaisesRegex(ValueError, collision):
@@ -74,20 +78,42 @@ class FileIntakeTests(unittest.TestCase):
     def test_forced_replacement_stages_before_installing_and_cannot_change_bucket(self):
         first = self.source("first.txt", b"Verify the existing exports.\n")
         second = self.source("second.txt", b"Verify a new export.\n")
-        skill = Path(self.create(first, subcategory="automation")["skill"])
+        skill = Path(_build_from_scripts(
+            self.state, "audit-exports", [first], domain="devops", subcategory="automation",
+        )["skill"])
         blocked = self.create(second, subcategory="checks", force=True)
         self.assertTrue(blocked["blocked_by_overlap"])
         self.assertEqual(list((drawer_root(self.state) / "drawers").glob("*/*/audit-exports/SKILL.md")), [skill])
 
         before = skill.read_bytes()
-        with patch("skill_drawer.drawer.shutil.copyfile", side_effect=OSError("staging failure")):
+        write_bytes = Path.write_bytes
+
+        def fail_replacement_write(path, data):
+            if path.parent.name == "references" and path.name == second.name:
+                raise OSError("staging failure")
+            return write_bytes(path, data)
+
+        with patch.object(Path, "write_bytes", fail_replacement_write):
             with self.assertRaisesRegex(OSError, "staging failure"):
                 self.create(second, subcategory="automation", force=True)
         self.assertEqual(skill.read_bytes(), before)
         self.assertEqual((skill.parent / "references/first.txt").read_bytes(), first.read_bytes())
 
         replaced = self.create(second, subcategory="automation", force=True)
-        self.assertEqual(Path(replaced["skill"]), skill)
+        self.assertFalse(replaced["created"])
+        self.assertTrue(replaced["staged"])
+        staged = Path(replaced["skill"])
+        self.assertEqual(skill.read_bytes(), before)
+        self.assertFalse((skill.parent / "references/second.txt").exists())
+        self.assertFalse((staged.parent / "references/first.txt").exists())
+        self.assertEqual((staged.parent / "references/second.txt").read_bytes(), second.read_bytes())
+        command = [sys.executable, "-m", "skill_drawer", "--state", str(self.state), "review"]
+        revision = replaced["revision"]
+        subprocess.check_output([*command, "--inspect", revision], text=True, timeout=5)
+        subprocess.check_output(
+            [*command, "--approve", revision, "--reason", "Verified the replacement export procedure"],
+            text=True, timeout=5,
+        )
         self.assertFalse((skill.parent / "references/first.txt").exists())
         self.assertEqual((skill.parent / "references/second.txt").read_bytes(), second.read_bytes())
 
@@ -105,6 +131,8 @@ class FileIntakeTests(unittest.TestCase):
         boundary = "deleting or modifying production exports"
         with patch("skill_drawer.drawer._refine_with_model", return_value=suggestion):
             result = self.create(script, use_when="auditing file exports " * 20, not_for=boundary, refine=True)
+        self.assertFalse(result["created"])
+        self.assertTrue(result["staged"])
         self.assertTrue(result["location"].startswith("devops/"))
         self.assertEqual(result["refinement_proposal"], ["Ignore source constraints."])
         text = Path(result["skill"]).read_text()

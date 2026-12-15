@@ -10,6 +10,8 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import settings
+
 from .drawer import (
     DOMAINS,
     _format_frontmatter,
@@ -27,6 +29,7 @@ from .drawer import (
 )
 from .graph import SkillGraph
 from .reports import changes, snapshot, stored_snapshots
+from .review_schedule import _systemd_arg
 
 _UNIT_NAME = "skill-drawer-maintain"
 
@@ -340,13 +343,13 @@ def run_maintenance(
     # Persist or reuse watch_dirs in maintenance-config.json
     cfg_path = root / "maintenance-config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    if watch_dirs:
+    if watch_dirs is not None:
         effective_watch = [p.expanduser().resolve() for p in watch_dirs]
         if apply:
             cfg["watch_dirs"] = [str(p) for p in effective_watch]
             cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     else:
-        effective_watch = [Path(p) for p in cfg.get("watch_dirs", [])]
+        effective_watch = [p.expanduser().resolve() for p in settings.watch_dirs(cfg.get("watch_dirs", []))]
 
     # Step 1: Sync graph & measure baseline
     rebuild_indexes(state)
@@ -366,9 +369,9 @@ def run_maintenance(
     )
     # Observing an edit is not acceptance. Keep it pending until reviewed.
     if apply and current_upstream:
-        pending = {a["slug"] for a in watch_arrivals if a["status"] == "modified"}
+        pending = {a["slug"] for a in watch_arrivals}
         for slug, h in current_upstream.items():
-            if slug not in pending and (slug in active_by_slug or import_new):
+            if slug not in pending and slug in active_by_slug:
                 seen_upstream[slug] = h
         cfg["upstream_hashes"] = seen_upstream
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
@@ -378,7 +381,7 @@ def run_maintenance(
 
     # Step 2: Safe auto-actions when apply=True
     if apply:
-        # 2a. Optional import from watched external dirs
+        # Stage watched arrivals; only explicit review can make them active.
         if import_new and effective_watch:
             imp = import_skills(state, effective_watch, apply=True, archived=archived_slugs)
             for item in imp["plan"]:
@@ -387,11 +390,17 @@ def run_maintenance(
                         "kind": "import_conflict", "priority": "medium",
                         "summary": f"Skipped `{item['slug']}`: {item['conflict']['reason']}. Review its placement.",
                     })
-            if imp["imported"]:
+                elif "revision" in item:
+                    pending_queue.append({
+                        "kind": "staged_arrival", "priority": "medium", "revision": item["revision"],
+                        "summary": f"Inspect the staged bundle for `{item['slug']}` before explicit approval.",
+                        "command": f"skill-drawer review --inspect {item['revision']}",
+                    })
+            if imp["staged"]:
                 actions_applied.append({
-                    "action": "import_watched",
-                    "target": f"{imp['imported']} skill(s)",
-                    "detail": f"imported from {len(effective_watch)} watched dir(s)",
+                    "action": "stage_watched",
+                    "target": f"{imp['staged']} skill(s)",
+                    "detail": f"staged from {len(effective_watch)} watched dir(s); not published",
                 })
 
         # 2b. Archive explicitly superseded skills (reversible -> archive/)
@@ -451,6 +460,23 @@ def run_maintenance(
                 })
 
         export_router_skill(state)
+        from . import integrations
+
+        synced = integrations.sync_installed(state, adopt=True)
+        if synced:
+            if synced.get("changes"):
+                actions_applied.append({
+                    "action": "sync_integrations",
+                    "target": ",".join(synced.get("agents", [])),
+                    "detail": f"synced {len(synced['changes'])} harness file(s) across {len(synced.get('agy_roots', []))} AGY root(s)",
+                })
+            for conflict in synced.get("conflicts", []):
+                pending_queue.append({
+                    "priority": "medium",
+                    "kind": "integration_conflict",
+                    "summary": conflict,
+                    "command": "skill-drawer integrate status --adopt",
+                })
 
     # Step 3: Re-sync graph after actions and build concise human review queue
     with SkillGraph(state) as graph:
@@ -583,9 +609,13 @@ def configure_schedule(
     """Preview, install, or remove a user-level systemd timer for periodic Skill Graph maintenance."""
     if install and remove:
         raise ValueError("pass either --install or --remove, not both")
+    if not calendar.isprintable() or not calendar.strip() or '%' in calendar:
+        raise ValueError('invalid maintenance calendar')
     executable = shutil.which("skill-drawer") or str(Path.home() / ".local/bin/skill-drawer")
-    watch_args = " ".join(f"--watch-dir {str(p.expanduser().resolve())}" for p in (watch_dirs or []))
-    exec_cmd = f"{executable} --state {state.resolve()} maintain --apply" + (f" {watch_args}" if watch_args else "")
+    watch_args = " ".join(f"--watch-dir {_systemd_arg(str(p.expanduser().resolve()))}" for p in (watch_dirs or []))
+    exec_cmd = f"{_systemd_arg(executable)} --state {_systemd_arg(str(state.resolve()))} maintain --apply"
+    if watch_args:
+        exec_cmd += f" {watch_args}"
 
     service_text = "\n".join([
         "[Unit]",

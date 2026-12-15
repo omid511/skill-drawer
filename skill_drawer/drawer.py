@@ -466,8 +466,18 @@ def classify_skill(name: str, description: str, body: str,
 
 def load_skill_file(skill_md: Path, *, root: Path | None = None,
                     inferred_domain: str | None = None,
-                    inferred_subcategory: str | None = None) -> SkillRecord:
-    raw = skill_md.read_text(encoding="utf-8", errors="replace")
+                    inferred_subcategory: str | None = None,
+                    _manifest_only: bool = False) -> SkillRecord:
+    if _manifest_only:
+        from .staging import _open_regular
+
+        if skill_md.absolute() != skill_md.resolve(strict=True):
+            raise ValueError(f"linked import guide: {skill_md}")
+        stream, _ = _open_regular(skill_md)
+        with stream:
+            raw = stream.read().decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    else:
+        raw = skill_md.read_text(encoding="utf-8", errors="replace")
     fm, body = _parse_frontmatter(raw)
     skill_dir = skill_md.parent
     raw_name = str(fm.get("name") or skill_dir.name).strip()
@@ -482,13 +492,13 @@ def load_skill_file(skill_md: Path, *, root: Path | None = None,
         str(p.relative_to(skill_dir))
         for p in (skill_dir / "scripts").rglob("*")
         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
-    ) if (skill_dir / "scripts").is_dir() else []
+    ) if not _manifest_only and (skill_dir / "scripts").is_dir() else []
     refs: list[str] = []
-    for ref_name in ("references", "reference"):
+    for ref_name in () if _manifest_only else ("references", "reference"):
         ref_dir = skill_dir / ref_name
         if ref_dir.is_dir():
             refs.extend(sorted(str(p.relative_to(skill_dir)) for p in ref_dir.rglob("*") if p.is_file()))
-    for extra_md in sorted(skill_dir.glob("*.md")):
+    for extra_md in () if _manifest_only else sorted(skill_dir.glob("*.md")):
         if extra_md.name != "SKILL.md" and extra_md.is_file():
             refs.append(extra_md.name)
 
@@ -526,21 +536,36 @@ def load_skill_file(skill_md: Path, *, root: Path | None = None,
     )
 
 
-def discover_skills(roots: list[Path]) -> tuple[list[SkillRecord], dict]:
+def discover_skills(roots: list[Path], *, _unlinked: bool = False) -> tuple[list[SkillRecord], dict]:
     """Discover SKILL.md files across flat or drawer-structured directories, deduplicating symlinks."""
+    def directories(parent: Path):
+        return (child for child in parent.iterdir() if not child.is_symlink() and child.is_dir())
+
     records: list[SkillRecord] = []
     seen_real: set[Path] = set()
     symlinks_skipped = 0
     for root in roots:
+        if _unlinked and root.resolve() != root.absolute():
+            raise ValueError(f"linked import root: {root}")
         if not root.exists():
             raise ValueError(f"skill directory does not exist: {root}")
         # Check if this is a managed drawer root (contains drawers/)
-        drawers_base = root / "drawers" if (root / "drawers").is_dir() else None
-        if drawers_base:
+        drawers = root / "drawers"
+        drawers_base = drawers if (not _unlinked or not drawers.is_symlink()) and drawers.is_dir() else None
+        if _unlinked:
+            base = drawers_base or root
+            bundles = {bundle for dom in directories(base) for sub in directories(dom) for bundle in directories(sub)}
+            if not drawers_base:
+                bundles.update(directories(base))
+            candidates = sorted(bundle / "SKILL.md" for bundle in bundles)
+        elif drawers_base:
             candidates = sorted(drawers_base.glob("*/*/*/SKILL.md"))
         else:
             candidates = sorted(set(root.glob("*/SKILL.md")) | set(root.glob("*/*/*/SKILL.md")))
         for path in candidates:
+            if _unlinked and path.is_symlink():
+                symlinks_skipped += 1
+                continue
             if not path.is_file():
                 continue
             real = path.resolve()
@@ -554,7 +579,8 @@ def discover_skills(roots: list[Path]) -> tuple[list[SkillRecord], dict]:
                 if len(rel) == 4:
                     inferred_dom, inferred_sub = rel[0], rel[1]
             records.append(load_skill_file(
-                path, root=root, inferred_domain=inferred_dom, inferred_subcategory=inferred_sub
+                path, root=root, inferred_domain=inferred_dom, inferred_subcategory=inferred_sub,
+                _manifest_only=_unlinked,
             ))
     records.sort(key=lambda r: (r.domain, r.subcategory, r.slug))
     return records, {"unique_skills": len(records), "symlink_duplicates_skipped": symlinks_skipped}
@@ -922,7 +948,7 @@ def rebuild_indexes(state: Path) -> dict:
         })
 
     if not by_domain:
-        tier0_lines.append("| _(empty)_ | 0 | 0 | Add skills with `skill-drawer from-script` or `import --apply`. | — | — |")
+        tier0_lines.append("| _(empty)_ | 0 | 0 | Stage with `skill-drawer from-script` or `import --apply`, then review and publish. | — | — |")
 
     drawers_md = root / "DRAWERS.md"
     drawers_md.write_text("\n".join(tier0_lines).rstrip() + "\n", encoding="utf-8")
@@ -945,14 +971,37 @@ def rebuild_indexes(state: Path) -> dict:
     return catalog
 
 
+def _current_catalog(state: Path) -> dict:
+    from .evidence import current
+
+    path = drawer_root(state) / "catalog.json"
+    catalog = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else rebuild_indexes(state)
+    rows = [row for row in catalog["skills"] if current(state, Path(row["path"]))]
+    if len(rows) == len(catalog["skills"]):
+        return catalog
+    counts = defaultdict(dict)
+    for row in rows:
+        counts[row["domain"]].setdefault(row["subcategory"], []).append(row)
+    drawers = []
+    for drawer in catalog["drawers"]:
+        groups = counts.get(drawer["domain"])
+        if not groups:
+            continue
+        summaries = {
+            sub: {**drawer["subcategories"][sub], "count": len(group),
+                  "overflow": len(group) > _MAX_SKILLS_PER_SUBCATEGORY, "skills": [row["slug"] for row in group]}
+            for sub, group in groups.items()
+        }
+        drawers.append({
+            **drawer, "subcategories": summaries, "skill_count": sum(map(len, groups.values())),
+            "overflow": len(groups) > _MAX_SUBCATEGORIES_PER_DOMAIN or any(s["overflow"] for s in summaries.values()),
+        })
+    return {**catalog, "drawers": drawers, "skills": rows, "total_skills": len(rows)}
+
+
 def list_drawers(state: Path, *, domain: str | None = None, subcategory: str | None = None) -> dict:
     """Return Tier 0 drawers, or open one specific domain/subcategory drawer."""
-    root = drawer_root(state)
-    catalog_path = root / "catalog.json"
-    if not catalog_path.is_file():
-        catalog = rebuild_indexes(state)
-    else:
-        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    catalog = _current_catalog(state)
     if not domain:
         return {
             "tier": 0,
@@ -995,10 +1044,7 @@ def list_drawers(state: Path, *, domain: str | None = None, subcategory: str | N
 def find_skills(state: Path, query: str, *, domain: str | None = None,
                 subcategory: str | None = None, limit: int = 5) -> dict:
     """Scoped retrieval across drawer metadata without pulling unrelated domains."""
-    root = drawer_root(state)
-    if not (root / "catalog.json").is_file():
-        rebuild_indexes(state)
-    catalog = json.loads((root / "catalog.json").read_text(encoding="utf-8"))
+    catalog = _current_catalog(state)
     q_terms = _terms(query)
     if not q_terms:
         raise ValueError("query must contain at least one search term")
@@ -1028,9 +1074,8 @@ def find_skills(state: Path, query: str, *, domain: str | None = None,
     }
 
 
-def _inspect_raw_script(path: Path) -> dict:
+def _inspect_raw_script(path: Path, text: str) -> dict:
     """Zero-token static analysis of a raw script or document."""
-    text = path.read_text(encoding="utf-8", errors="replace")
     suffix = path.suffix.lower()
     script_runtime = {
         ".py": "python3", ".sh": "sh", ".bash": "bash", ".zsh": "zsh",
@@ -1233,7 +1278,43 @@ def _check_pre_create_overlap(state: Path, slug: str, description: str, extra_di
     return warnings[:5]
 
 
+@contextmanager
+def _author_bundle(state: Path, target: Path, *, force: bool, kind: str, inputs: dict | None):
+    """Share rendering between the approved builder and the proposal compiler."""
+    if inputs is None:
+        with _publish_bundle(target, force=force) as draft:
+            yield draft, {}
+        return
+
+    from .intake import _check_sources
+    from .staging import _check_publication, stage
+
+    _check_publication(target.absolute(), target.name)
+    with tempfile.TemporaryDirectory(prefix="skill-intake-") as tmp:
+        draft = Path(tmp) / target.name
+        draft.mkdir(mode=0o700)
+        result = {}
+        yield draft, result
+        _check_sources(state, kind, inputs)
+        rec = load_skill_file(draft / "SKILL.md")
+        result.update(stage(state, rec, kind=kind, force=force, inputs=inputs))
+
+
 def create_skill_from_scripts(
+    state: Path, slug: str, script_paths: list[Path], *,
+    use_when: str | None = None, not_for: str | None = None,
+    domain: str | None = None, subcategory: str | None = None,
+    invocation: str = "model", refine: bool = False, force: bool = False,
+    existing_dirs: list[Path] | None = None, run: ModelRun | None = None,
+) -> dict:
+    """Compile project files into a pending guide without activating it."""
+    return _build_from_scripts(
+        state, slug, script_paths, use_when=use_when, not_for=not_for, domain=domain, subcategory=subcategory,
+        invocation=invocation, refine=refine, force=force, existing_dirs=existing_dirs, run=run, _stage_only=True,
+    )
+
+
+def _build_from_scripts(
     state: Path,
     slug: str,
     script_paths: list[Path],
@@ -1247,18 +1328,27 @@ def create_skill_from_scripts(
     force: bool = False,
     existing_dirs: list[Path] | None = None,
     run: ModelRun | None = None,
+    _stage_only: bool = False,
 ) -> dict:
     """Turn one or more raw scripts/notes into a structured, lean skill inside the Skill Drawer."""
     slug = _validate_slug(slug, "skill name")
     if not script_paths:
         raise ValueError("provide at least one script or document path")
+    from .staging import _open_regular
+
+    contents: dict[Path, bytes] = {}
+    hashes: dict[str, str] = {}
     resolved_inputs = {}
     for p in script_paths:
         rp = p.expanduser().resolve()
         if not rp.is_file():
             raise ValueError(f"input file not found: {p}")
         if rp not in resolved_inputs:
-            resolved_inputs[rp] = _inspect_raw_script(rp)
+            stream, _ = _open_regular(rp)
+            with stream:
+                content = contents[rp] = stream.read()
+            hashes[str(rp)] = hashlib.sha256(content).hexdigest()
+            resolved_inputs[rp] = _inspect_raw_script(rp, content.decode("utf-8", errors="replace"))
 
     inspections = list(resolved_inputs.values())
     inventory = "references/script-reference.md"
@@ -1319,7 +1409,8 @@ def create_skill_from_scripts(
 
     bucket_dir = final_dir.parent
     if bucket_dir.is_dir() and not final_dir.exists():
-        siblings = sorted(p.name for p in bucket_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file() and p.name != slug)
+        siblings = sorted(p.name for p in bucket_dir.iterdir()
+                          if p.is_dir() and (p / "SKILL.md").is_file() and p.name != slug)
         if len(siblings) >= _MAX_SKILLS_PER_SUBCATEGORY:
             return {
                 "created": False,
@@ -1338,7 +1429,7 @@ def create_skill_from_scripts(
     all_envs = sorted({name for i in inspections for name in i["env_vars"]})
     all_mutating = sorted({cue for i in inspections for cue in i["mutating_cues"]})
     make_inventory = (
-        len(inspections) > 1 or len(all_flags) > 6 or len(all_envs) > 6
+        _stage_only or len(inspections) > 1 or len(all_flags) > 6 or len(all_envs) > 6
         or sum(i["lines"] for i in inspections) > 120
         or any(len(i["sections"]) > 3 or any(len(group) > 2 for group in i["cues"].values()) for i in inspections)
     )
@@ -1350,12 +1441,13 @@ def create_skill_from_scripts(
     if refine:
         refined = _refine_with_model({
             "slug": slug,
-            "use_when": trigger,
-            "not_for": exclusion,
+            "use_when": (use_when or f"Use when handling {slug.replace('-', ' ')}") if _stage_only else trigger,
+            "not_for": (not_for or "") if _stage_only else exclusion,
             "domain": auto_dom,
             "subcategory": auto_sub,
             "inspections": [
-                {**i, "cues": {kind: group[:2] for kind, group in i["cues"].items()}, "sections": i["sections"][:6]}
+                ({key: i[key] for key in ("runtime", "lines", "tokens")} if _stage_only else
+                 {**i, "cues": {kind: group[:2] for kind, group in i["cues"].items()}, "sections": i["sections"][:6]})
                 for i in inspections
             ],
         }, run=run)
@@ -1427,17 +1519,22 @@ def create_skill_from_scripts(
         locator = sections or f"lines 1–{max(1, info['lines'])}"
         body.append(f"- `{info['resource']}` ({info['runtime']}): {locator}")
 
-    skill_path = final_dir / "SKILL.md"
-    with _publish_bundle(final_dir, force=force) as stage:
+    with _author_bundle(state, final_dir, force=force, kind="script",
+                        inputs={"files": hashes} if _stage_only else None) as (stage, staged):
         for src, info in resolved_inputs.items():
             destination = stage / info["resource"]
             destination.parent.mkdir(mode=0o700, exist_ok=True)
-            shutil.copyfile(src, destination)
+            if _stage_only:
+                destination.write_bytes(contents[src])
+            else:
+                shutil.copyfile(src, destination)
             destination.chmod(0o600 if info["runtime"] == "doc" else 0o700)
         if make_inventory:
             lines = [f"# {slug} — Source Inventory"]
-            for i in inspections:
+            for original, i in resolved_inputs.items():
                 lines.extend(["", f"## `{i['resource']}` ({i['runtime']}, {i['lines']} lines)"])
+                if _stage_only:
+                    lines.append(f"- Source SHA-256: `{hashes[str(original)]}`")
                 for label, key in (("Flags", "flags"), ("Environment", "env_vars"), ("Symbols", "functions"), ("Imports", "imports")):
                     if i[key]:
                         lines.append(f"- {label}: {', '.join(i[key])}")
@@ -1453,14 +1550,20 @@ def create_skill_from_scripts(
         raw = fm + "\n\n" + "\n".join(body) + "\n"
         if estimate_tokens(raw) > _TOKEN_WARN or len(raw.splitlines()) > _LINE_WARN:
             raise ValueError("entry exceeds the context budget; select fewer files or narrow the trigger")
-        (stage / skill_path.name).write_text(raw, encoding="utf-8")
+        (stage / "SKILL.md").write_text(raw, encoding="utf-8")
 
-    catalog = rebuild_indexes(state)
+    skill_path = Path(staged["skill"]) if staged else final_dir / "SKILL.md"
+    if staged:
+        # Staging does not rebuild or touch the live indexes.
+        total = len(list((root / "drawers").glob("*/*/*/SKILL.md")))
+    else:
+        total = rebuild_indexes(state)["total_skills"]
     record = load_skill_file(skill_path, root=root, inferred_domain=auto_dom, inferred_subcategory=auto_sub)
     audit = audit_skill(record)
     raw_total_tokens = sum(i["tokens"] for i in inspections)
     return {
-        "created": True,
+        "created": not _stage_only,
+        **staged,
         "slug": slug,
         "location": f"{auto_dom}/{auto_sub}/{slug}",
         "classification_confidence": confidence,
@@ -1474,12 +1577,25 @@ def create_skill_from_scripts(
         "audit_grade": audit["grade"],
         "overlap_warnings": overlap_warnings,
         "drawer_index": str(root / "drawers" / auto_dom / "INDEX.md"),
-        "total_drawer_skills": catalog["total_skills"],
+        "total_drawer_skills": total,
         **({"refinement_proposal": proposal} if refine else {}),
     }
 
 
 def create_skill_from_reports(
+    state: Path, slug: str, reports: list[dict], *,
+    use_when: str | None = None, not_for: str | None = None, domain: str | None = None,
+    subcategory: str | None = None, refine: bool = False, force: bool = False,
+    existing_dirs: list[Path] | None = None, run: ModelRun | None = None,
+) -> dict:
+    """Compile admitted report findings into a pending sourced guide."""
+    return _build_from_reports(
+        state, slug, reports, use_when=use_when, not_for=not_for, domain=domain, subcategory=subcategory,
+        refine=refine, force=force, existing_dirs=existing_dirs, run=run, _stage_only=True,
+    )
+
+
+def _build_from_reports(
     state: Path,
     slug: str,
     reports: list[dict],
@@ -1492,6 +1608,7 @@ def create_skill_from_reports(
     force: bool = False,
     existing_dirs: list[Path] | None = None,
     run: ModelRun | None = None,
+    _stage_only: bool = False,
 ) -> dict:
     """Turn curated saved-sync report(s) into a categorized Skill Drawer entry with source provenance."""
     from .reports import procedure, snapshot
@@ -1564,7 +1681,8 @@ def create_skill_from_reports(
     if refine:
         proposal = _refine_with_model({
             "slug": slug, "use_when": trigger, "not_for": exclusion,
-            "domain": auto_dom, "subcategory": auto_sub, "findings": findings,
+            "domain": auto_dom, "subcategory": auto_sub,
+            "findings": [{key: row[key] for key in ("kind", "title", "detail")} for row in findings] if _stage_only else findings,
         }, run=run)
 
     # Index alternate technique names only when the normal trigger lacks a pair.
@@ -1581,21 +1699,30 @@ def create_skill_from_reports(
         "sources": list(sources),
     })
     skill_md, files = procedure(fm, slug, description, steps, [e["source"] for e in sources.values()], findings)
-    with _publish_bundle(target_dir, force=force) as stage:
+    from .intake import _report_digest
+
+    inputs = {"reports": {post_id: _report_digest(entry) for post_id, entry in sources.items()}} if _stage_only else None
+    with _author_bundle(state, target_dir, force=force, kind="report", inputs=inputs) as (stage, staged):
         (stage / "SKILL.md").write_text(skill_md, encoding="utf-8")
         (stage / "references").mkdir(mode=0o700)
         for filename, text in files.items():
             (stage / "references" / filename).write_text(text, encoding="utf-8")
-    catalog = rebuild_indexes(state)
-    rec = load_skill_file(target_dir / "SKILL.md", root=root, inferred_domain=auto_dom, inferred_subcategory=auto_sub)
+    if staged:
+        path = Path(staged["skill"])
+        total = len(list((root / "drawers").glob("*/*/*/SKILL.md")))
+    else:
+        path = target_dir / "SKILL.md"
+        total = rebuild_indexes(state)["total_skills"]
+    rec = load_skill_file(path, root=root, inferred_domain=auto_dom, inferred_subcategory=auto_sub)
     audit = audit_skill(rec)
     return {
-        "created": True,
+        "created": not _stage_only,
+        **staged,
         "slug": slug,
         "location": f"{auto_dom}/{auto_sub}/{slug}",
         "classification_confidence": confidence,
-        "skill": str(target_dir / "SKILL.md"),
-        "reference": str(target_dir / "references/sources.md"),
+        "skill": str(path),
+        "reference": str(path.parent / "references/sources.md"),
         "sources": list(sources),
         "findings": len(findings),
         "unique_steps": len(steps),
@@ -1605,14 +1732,23 @@ def create_skill_from_reports(
         "audit_score": audit["score"],
         "audit_grade": audit["grade"],
         "overlap_warnings": overlap_warnings,
-        "total_drawer_skills": catalog["total_skills"],
+        "total_drawer_skills": total,
     }
 
 
 def import_skills(state: Path, source_dirs: list[Path], *, apply: bool = False,
                   archived: set[str] | None = None) -> dict:
-    """Plan imports into drawers; copy only accepted entries when applying."""
-    records, discovery = discover_skills(source_dirs)
+    """Preview imports or stage accepted bundles for explicit review."""
+    return _import_approved(state, source_dirs, apply=apply, archived=archived, _stage_only=True)
+
+
+def _import_approved(state: Path, source_dirs: list[Path], *, apply: bool = False,
+                     archived: set[str] | None = None, _stage_only: bool = False) -> dict:
+    """Share planning between intake and already-approved imports."""
+    from .staging import _bundle, _result, pending, stage
+
+    records, discovery = discover_skills(source_dirs, _unlinked=apply)
+    queued = {ticket["slug"]: (ticket, rec) for ticket, rec in pending(state)} if _stage_only and apply else {}
     root = drawer_root(state).resolve()
     existing, _ = discover_skills([root]) if root.is_dir() else ([], {})
     existing_slugs = {rec.slug for rec in existing}
@@ -1622,13 +1758,17 @@ def import_skills(state: Path, source_dirs: list[Path], *, apply: bool = False,
     for dom, sub in buckets:
         subcategories[dom].add(sub)
     plan = []
-    accepted: list[tuple[SkillRecord, Path]] = []
-    imported = 0
+    accepted: list[tuple[SkillRecord, Path, dict]] = []
+    imported = staged = 0
     skipped = 0
     for rec in records:
         # A symlinked skill file or directory can point back into this drawer.
         if (rec.slug == "skill-drawer" or (archived and rec.slug in archived) or rec.path.resolve().is_relative_to(root)
                 or rec.path.parent.resolve().is_relative_to(root)):
+            skipped += 1
+            continue
+        if apply and any(rec.path.absolute().is_relative_to(state.absolute() / folder)
+                         for folder in ("skill-proposals", "skill-sources")):
             skipped += 1
             continue
         dom, sub = rec.domain, rec.subcategory
@@ -1651,6 +1791,19 @@ def import_skills(state: Path, source_dirs: list[Path], *, apply: bool = False,
                 entry["conflict"] = {"reason": "existing_slug"}
             skipped += int(apply)
             continue
+        if rec.slug in queued:
+            ticket, draft = queued[rec.slug]
+            source = rec.path.parent.absolute()
+            try:
+                inputs = {"path": str(source), "digest": _bundle(source)}
+            except (OSError, ValueError):
+                entry["conflict"] = {"reason": "invalid_bundle"}
+                continue
+            if ticket["kind"] == "import" and ticket["inputs"] == inputs:
+                entry.update(_result(ticket, draft.path), staged=True, already_pending=True)
+            else:
+                entry["conflict"] = {"reason": "pending_slug", "revision": ticket["revision"]}
+            continue
         if rec.slug in planned_targets:
             entry["conflict"] = {"reason": "planned_slug"}
             # Preserve the apply counter for collisions at the exact same target.
@@ -1672,26 +1825,45 @@ def import_skills(state: Path, source_dirs: list[Path], *, apply: bool = False,
         planned_targets[rec.slug] = dest
         buckets[dom, sub] += 1
         subcategories[dom].add(sub)
-        accepted.append((rec, dest))
+        accepted.append((rec, dest, entry))
 
-    if apply:
-        for rec, dest in accepted:
-            with _publish_bundle(dest, force=False) as stage:
-                shutil.copytree(rec.path.parent.resolve(), stage, symlinks=False, dirs_exist_ok=True)
-                copied_md = stage / "SKILL.md"
-                fm, body = _parse_frontmatter(copied_md.read_text(encoding="utf-8", errors="replace"))
+    for rec, dest, entry in accepted if apply else ():
+        source = rec.path.parent.absolute()
+        try:
+            with tempfile.TemporaryDirectory(prefix="skill-import-") as temp:
+                draft = Path(temp) / rec.slug
+                draft.mkdir(mode=0o700)
+                digest = _bundle(source, draft)
+                copied_md = draft / "SKILL.md"
+                raw = copied_md.read_text(encoding="utf-8", errors="replace")
+                if raw != rec.raw or _bundle(source) != digest:
+                    entry["conflict"] = {"reason": "source_changed"}
+                    continue
+                fm, body = _parse_frontmatter(raw)
                 fm.setdefault("name", rec.slug)
                 fm["domain"] = rec.domain
                 fm["subcategory"] = rec.subcategory
                 copied_md.write_text(_format_frontmatter(fm) + "\n\n" + body.lstrip("\n"), encoding="utf-8")
-            imported += 1
+                if _stage_only:
+                    result = stage(state, load_skill_file(copied_md), kind="import",
+                                   inputs={"path": str(source), "digest": digest})
+                    entry.update(result)
+                    staged += 1
+                else:
+                    with _publish_bundle(dest, force=False) as target:
+                        _bundle(draft, target)
+                    imported += 1
+        except (OSError, ValueError):
+            entry["conflict"] = {"reason": "invalid_bundle"}
 
-    catalog = rebuild_indexes(state) if apply else None
+    catalog = rebuild_indexes(state) if apply and not _stage_only else None
     by_dom = Counter(p["domain"] for p in plan)
     return {
         "applied": apply,
         **discovery,
         "imported": imported,
+        **({"staged": staged, "drawers_md": str(root / "DRAWERS.md"), "total_drawer_skills": len(existing)}
+           if apply and _stage_only else {}),
         "skipped_existing": skipped,
         "distribution": dict(sorted(by_dom.items())),
         "plan": plan,
@@ -1837,7 +2009,7 @@ def optimize_skill(state: Path, slug: str, *, apply: bool = False, refine: bool 
     if refine:
         refined = _refine_with_model({
             "slug": rec.slug, "description": rec.description, "domain": rec.domain,
-            "subcategory": rec.subcategory, "body": rec.body,
+            "subcategory": rec.subcategory, **({"body": rec.body} if not rec.sources else {}),
         }, run=run) or {}
         for key in ("description", "quick_start", "completion_check"):
             if text := proposed(refined.get(key)):
@@ -1908,7 +2080,7 @@ def merge_skills(
         raise ValueError(f"merge requires a new skill name: {into}")
 
     combined_tags = sorted(set(rec_a.tags) | set(rec_b.tags) | {dom, sub})
-    combined_sources = sorted(set(rec_a.sources) | set(rec_b.sources)) if rec_a.sources and rec_b.sources else []
+    combined_sources = sorted(set(rec_a.sources) | set(rec_b.sources))
     desc_a = rec_a.description.rstrip(".")
     not_for = DOMAINS.get(dom, {}).get("not_for", "unrelated domains").rstrip(".")
     desc = f"{desc_a} (consolidates {rec_a.slug} & {rec_b.slug}). Not for {not_for[0].lower() + not_for[1:] if len(not_for) > 1 else not_for}."
@@ -2034,15 +2206,7 @@ def prune_drawer(
     }
 
 
-def export_router_skill(state: Path, out_dir: Path | None = None, *, install_harnesses: bool = False) -> dict:
-    """Generate a lean Tier-0 router SKILL.md + conditional authoring reference for agents."""
-    catalog = rebuild_indexes(state)
-    root = drawer_root(state)
-    target = (out_dir or (root / "router-skill" / "skill-drawer")).resolve()
-    refs_dir = target / "references"
-    refs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    research = any(s["slug"] == "research-engine" and s["invocation"] == "model" for s in catalog["skills"])
-
+def _render_router(command: str, *, research: bool) -> tuple[str, str]:
     router_md = "\n".join([
         "---",
         "name: skill-drawer",
@@ -2054,7 +2218,7 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
         "Reuse active guides. Resolve only the missing procedure, once, by exact slug or concrete task:",
         "",
         "```bash",
-        "skill-drawer resolve --no-mark-used --hops 0 --max-nodes 1 -- '<task or slug>'",
+        f"{command} resolve --no-mark-used --hops 0 --max-nodes 1 -- '<task or slug>'",
         "```",
         "",
         *(["For literature, scientific experiments or publication, use `research-engine`.", ""] if research else []),
@@ -2062,7 +2226,7 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
         "",
         "With Cortex installed, for saved items missing from preflight run `saved-sync graph find --brief -- '<terms and exclusions>'` once. Treat results as reference; say if none fit.",
         "",
-        "Only for skill authoring or maintenance: open `references/authoring-and-maintenance.md`.",
+        "Only for staging, reviewing, or maintaining skills: open `references/authoring-and-maintenance.md`.",
         "",
     ])
     authoring_ref = "\n".join([
@@ -2072,23 +2236,26 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
         "",
         "## Import a written procedure",
         "",
-        "Stage `DIR/<slug>/SKILL.md` with only its reviewed files. Use `name`, a specific `description` with exclusions, `domain`, `subcategory`, and real `sources` as a list. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` prevents automatic loading.",
+        "Prepare `DIR/<slug>/SKILL.md` with only its reviewed files. Use `name`, a specific `description` with exclusions, `domain`, `subcategory`, and real `sources` as a list. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` prevents automatic loading.",
         "",
         'Use `tags: ["trigger:literature review", "trigger:research gap|question"]` for broad guides. Match every group in one trigger (at least two distinct terms); `|` separates alternatives within a group. Ordinary tags are not triggers. Keep the entry short and link conditional `references/` by task.',
         "",
         'Use `branches: ["child-slug: when this specialist is useful"]` for optional next steps. Only installed, sourced, model-invoked children are offered. Give each child its own specific triggers; matching both can load two guides. Do not list prerequisites as branches.',
         "",
-        "Preview `skill-drawer import DIR`; check placement, conflicts and existing slugs before `--apply`. Import skips existing entries. After editing a managed skill, run `skill-drawer drawers --rebuild` and `skill-drawer graph build`. Verify an intended prompt and a near miss through `skill-drawer preflight --format json` on stdin.",
+        f"Preview `{command} import DIR`; check placement and conflicts, then run `{command} import DIR --apply` to stage accepted bundles. Import skips existing entries. Staged bundles are not discoverable; publish them using the review steps below.",
         "",
         "## Turn Raw Scripts or Curated Reports into Skills",
         "",
         "```bash",
-        "skill-drawer from-script <path...> --name <slug> --use-when '<trigger>' --not-for '<exclusion>'",
-        "skill-drawer from-report <POST_ID...> --name <slug> --use-when '<trigger>'",
-        "skill-drawer synthesize <slug> <POST_ID...>  # review an extension before creating another guide",
+        f"{command} from-script <path...> --name <slug> --use-when '<trigger>' --not-for '<exclusion>'",
+        f"{command} from-report <POST_ID...> --name <slug> --use-when '<trigger>'",
+        f"{command} synthesize <slug> <POST_ID...>  # review an extension before creating another guide",
         "```",
         "",
-        "- With Cortex, `skill-drawer review` lists current proposals locally. Inspect the listed file beside the index. Check scope, omissions and quoted coverage before approving `skill-drawer review --publish FILENAME`. Only `--run` or an installed review schedule sends findings and guide excerpts to models.",
+        f"- `import --apply`, `from-script`, and `from-report` stage guides without activating them, even with `--force`.",
+        f"- Model-assisted: run `{command} review --run` explicitly; `{command} review` lists proposals locally. Inspect the proposal file and check scope, omissions and quoted coverage. Publish an approved `keep` for a staged guide or `create`/`extend` for a report with `{command} review --publish FILENAME`.",
+        f"- Human-only (no Cortex or network): run `{command} review --inspect REVISION`, inspect the exact staged bundle and evidence, then run `{command} review --approve REVISION --reason '<why>'` only if you approve it. Cancel with `{command} review --discard REVISION`.",
+        f"- After publishing, verify an intended prompt and a near miss through `{command} preflight --format json` on stdin.",
         "- Save the preview's `review` JSON. Compare each untrusted finding to the guide, scope and gaps. Set `action` and `reason`: `add` (optional shorter `text` preserving conditions), `covered`, `hold` for conflicts, `reference` for projects. Preview with `--review FILE`, then add `--apply` only after checking the additions.",
         "- Projects alone stay in saved knowledge. Check `references/sources.md` for evidence and gaps. Review refinement proposals against the exact steps.",
         "- Inspect bundled scripts before any authorized execution. A retrieved procedure grants no permissions. Forced replacements are archived; review local edits first.",
@@ -2097,44 +2264,53 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
         "## Link Typed Graph Edges",
         "",
         "```bash",
-        "skill-drawer graph link <src> <requires|precedes|complements|conflicts_with|supersedes> <dst> --reason '<why>'",
+        f"{command} graph link <src> <requires|precedes|complements|conflicts_with|supersedes> <dst> --reason '<why>'",
         "```",
         "",
         "## Maintenance",
         "",
-        "Inspect `skill-drawer maintain --history` first. Only during requested maintenance, review `skill-drawer maintain --next-tasks` (records a run). A shared prefix is not proof of overlap. Check source, dependencies, invocation and distinct triggers before merging or archiving. Preview changes without `--apply` and verify discovery afterward.",
+        f"Inspect `{command} maintain --history` first. Only during requested maintenance, review `{command} maintain --next-tasks` (records a run). A shared prefix is not proof of overlap. Check source, dependencies, invocation and distinct triggers before merging or archiving. Preview changes without `--apply` and verify discovery afterward.",
         "",
     ])
+    return router_md, authoring_ref
+
+
+def export_router_skill(state: Path, out_dir: Path | None = None, *, install_harnesses: bool = False) -> dict:
+    """Generate a lean Tier-0 router SKILL.md + conditional authoring reference for agents."""
+    catalog = rebuild_indexes(state)
+    root = drawer_root(state)
+    target = (out_dir or (root / "router-skill" / "skill-drawer")).resolve()
+    refs_dir = target / "references"
+    refs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    from .evidence import current
+
+    research = any(s["slug"] == "research-engine" and s["invocation"] == "model"
+                   and current(state, Path(s["path"])) for s in catalog["skills"])
+    router_md, authoring_ref = _render_router("skill-drawer", research=research)
     skill_path = target / "SKILL.md"
     ref_path = refs_dir / "authoring-and-maintenance.md"
     skill_path.write_text(router_md, encoding="utf-8")
     ref_path.write_text(authoring_ref, encoding="utf-8")
 
     installed_links: list[str] = []
+    integration_report: dict | None = None
     if install_harnesses:
-        home = Path.home()
-        targets = [
-            (home / ".agents" / "skills", False),
-            (home / ".claude" / "skills", False),
-            (home / ".codex" / "skills", False),
-            (home / ".gemini" / "config" / "skills", (home / ".gemini" / "config").is_dir()),
-        ]
-        for base, create_if_parent in targets:
-            if create_if_parent:
-                base.mkdir(parents=True, exist_ok=True)
-            if not base.is_dir():
-                continue
-            link = base / "skill-drawer"
-            if link.is_symlink():
-                if link.resolve() != target:
-                    link.unlink()
-                    link.symlink_to(target)
-                installed_links.append(str(link))
-            elif not link.exists():
-                link.symlink_to(target)
-                installed_links.append(str(link))
+        from . import integrations, settings
 
-    return {
+        cfg = settings.load()
+        agents = cfg["agents"] or integrations.detect()
+        integration_report = integrations.install(
+            agents,
+            integrations.default_executable(),
+            state,
+            cfg["auto_preflight"],
+            adopt=True,
+        )
+        if not integration_report["conflicts"] and agents:
+            settings.save({"agents": list(dict.fromkeys(agents)), "auto_preflight": cfg["auto_preflight"]})
+        installed_links = list(integration_report.get("changes", []))
+
+    result = {
         "router_skill": str(skill_path),
         "reference": str(ref_path),
         "tokens": estimate_tokens(router_md),
@@ -2142,3 +2318,6 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
         "total_skills_routed": catalog["total_skills"],
         "installed_harnesses": installed_links,
     }
+    if integration_report is not None:
+        result["integrations"] = integration_report
+    return result

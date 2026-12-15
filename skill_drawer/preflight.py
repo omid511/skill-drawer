@@ -6,7 +6,8 @@ from pathlib import Path
 
 from .drawer import _terms
 from .graph import SkillGraph, format_resolved_markdown
-from .query import _CONVERSATIONAL_TERMS
+from .query import _CONVERSATIONAL_TERMS, _explicit_terms
+from . import settings
 
 INPUT_LIMIT = 128 * 1024
 BODY_TOKENS = 1_800
@@ -27,11 +28,12 @@ def preflight(state: Path, prompt: str) -> dict:
     query = "\n".join(line for line in (" ".join(line.split()) for line in prompt.splitlines()) if line)
     if query.startswith(("/", "!")):
         return result
-    if len(_terms(query) - _CONVERSATIONAL_TERMS) < 2:
+    if len(_explicit_terms(query, _terms(query) - _CONVERSATIONAL_TERMS)) < 2:
         return result
+    config = settings.load()
     try:
         with SkillGraph(state, read_only=True) as graph:
-            resolved = graph.resolve(query, hops=0, max_nodes=MAX_SKILLS, token_budget=BODY_TOKENS,
+            resolved = graph.resolve(query, hops=0, max_nodes=config["max_skills"], token_budget=config["budget"],
                                      mark_used=False, preflight=True)
     except (OSError, sqlite3.Error, RuntimeError):
         return {**result, "status": "unavailable"}
@@ -51,6 +53,8 @@ def preflight(state: Path, prompt: str) -> dict:
 
 
 def render_preflight(state: Path, raw: str, output_format: str) -> str:
+    if output_format in {"agy-hook", "omp-hook"} and not settings.load()["auto_preflight"]:
+        return "{}" if output_format == "agy-hook" else ""
     if output_format == "agy-hook":
         try:
             event = json.loads(raw)

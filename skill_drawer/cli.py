@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_from_script.add_argument("--invocation", choices=("model", "user"), default="model")
     sk_from_script.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
     sk_from_script.add_argument("--refine", action="store_true", help="suggest tags and return a workflow for review")
-    sk_from_script.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
+    sk_from_script.add_argument("--force", action="store_true", help="allow staging a replacement or bypass the overlap guard")
 
     sk_from_report = commands.add_parser("from-report", help="turn curated saved-sync report(s) into a categorized skill")
     sk_from_report.add_argument("ids", nargs="+", type=_source_id, metavar="POST_ID")
@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_from_report.add_argument("--subcategory", help="override auto-classified subcategory")
     sk_from_report.add_argument("--existing-skill-dir", action="append", type=Path, default=[], metavar="DIR")
     sk_from_report.add_argument("--refine", action="store_true", help="return a model proposal without replacing reviewed instructions")
-    sk_from_report.add_argument("--force", action="store_true", help="overwrite existing skill or bypass overlap guard")
+    sk_from_report.add_argument("--force", action="store_true", help="allow staging a replacement or bypass the overlap guard")
 
     synth = commands.add_parser("synthesize", help="review approved report findings against an existing guide")
     synth.add_argument("slug", metavar="SLUG")
@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sk_import = commands.add_parser("import", help="classify existing flat skill directories into drawers (preview unless --apply)")
     sk_import.add_argument("dirs", nargs="+", type=Path, metavar="SKILL_DIR")
-    sk_import.add_argument("--apply", action="store_true", help="copy classified skills into the managed Skill Drawer")
+    sk_import.add_argument("--apply", action="store_true", help="stage classified bundles for explicit review")
 
     sk_audit = commands.add_parser("audit", help="score skills on token budget, triggers, boundaries, boilerplate, and drawer caps")
     sk_audit.add_argument("dirs", nargs="*", type=Path, metavar="SKILL_DIR")
@@ -161,7 +161,23 @@ def main(argv: list[str] | None = None) -> int:
     sk_router = commands.add_parser("export-router", help="generate a single tiny Tier-0 router SKILL.md for agent harnesses")
     sk_router.add_argument("--out", type=Path, metavar="DIR", help="output directory for skill-drawer/SKILL.md")
     sk_router.add_argument("--install-harnesses", action="store_true",
-                           help="symlink skill-drawer into existing ~/.agents/skills, ~/.claude/skills, and ~/.codex/skills")
+                           help="install/sync managed router, rules, and preflight hooks for detected harnesses (including T3 Antigravity profiles)")
+
+    sk_integrate = commands.add_parser("integrate", help="inspect, install, sync, or remove harness integrations (OMP, AGY + T3 profiles, Claude, Codex, generic)")
+    sk_int_cmds = sk_integrate.add_subparsers(dest="integrate_command", required=True)
+    for sub_name, sub_help in (
+        ("status", "show detected harnesses, T3 Antigravity profiles, pending updates, and conflicts"),
+        ("install", "install or update managed router files, rules, and preflight hooks across detected harnesses"),
+    ):
+        sub = sk_int_cmds.add_parser(sub_name, help=sub_help)
+        sub.add_argument("--agent", dest="agents", action="append", choices=("omp", "agy", "claude", "codex", "generic"),
+                         help="target harness (repeatable; default: auto-detect)")
+        sub.add_argument("--no-preflight", action="store_true", help="disable automatic preflight hook/extension")
+        sub.add_argument("--adopt", action="store_true", help="safely migrate legacy skill-drawer symlinks, rules, and hooks")
+        if sub_name == "install":
+            sub.add_argument("--dry-run", action="store_true", help="preview changes without writing")
+    sk_int_rm = sk_int_cmds.add_parser("uninstall", help="remove owned skill-drawer integration files and hook entries")
+    sk_int_rm.add_argument("--dry-run", action="store_true", help="preview removals without writing")
 
     sk_resolve = commands.add_parser("resolve", help="single-call agent entrypoint: bounded 1-hop graph walk + hydrate only load_full skills")
     sk_resolve.add_argument("task", metavar="TASK_OR_SLUG", help="use '-' to read the query from stdin")
@@ -173,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_resolve.add_argument("--no-mark-used", action="store_true", help="do not increment use_count telemetry")
 
     sk_preflight = commands.add_parser("preflight", help="read a prompt from stdin and attach only relevant saved work")
-    sk_preflight.add_argument("--format", choices=("md", "json", "agy-hook"), default="md")
+    sk_preflight.add_argument("--format", choices=("md", "json", "agy-hook", "omp-hook"), default="md")
 
     sk_graph = commands.add_parser("graph", help="build, inspect, link, or walk the typed Skill Graph with bounded progressive disclosure")
     sk_graphs = sk_graph.add_subparsers(dest="skill_graph_command", required=True)
@@ -200,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     sk_maintain.add_argument("--apply", action="store_true", help="apply safe optimizations (rebuild graph, optimize bloat, archive superseded)")
     sk_maintain.add_argument("--consolidate-sprawl", action="store_true", help="with --apply, consolidate unlinked same-prefix variants with matching procedures")
     sk_maintain.add_argument("--aggressive", action="store_true", help="with --apply, also archive overflowing/low-score skills")
-    sk_maintain.add_argument("--import-new", action="store_true", help="with --apply, import newly arrived skills from --watch-dir")
+    sk_maintain.add_argument("--import-new", action="store_true", help="with --apply, stage newly arrived skills from --watch-dir")
     sk_maintain.add_argument("--watch-dir", action="append", type=Path, default=[], metavar="DIR",
                              help="external skill directory to watch for new arrivals (saved on --apply)")
     sk_maintain.add_argument("--stale-days", type=int, default=45, help="unused age threshold in days (default: 45)")
@@ -212,7 +228,11 @@ def main(argv: list[str] | None = None) -> int:
     review_cmd = commands.add_parser("review", help="inspect incremental semantic review jobs (local by default)")
     action = review_cmd.add_mutually_exclusive_group()
     action.add_argument("--run", action="store_true", help="send changed neighborhoods to the reviewer; save proposals only")
-    action.add_argument("--publish", metavar="FILENAME", help="approve one current create or extend proposal")
+    action.add_argument("--publish", metavar="FILENAME", help="approve one current model-assisted proposal")
+    action.add_argument("--inspect", metavar="REVISION", help="inspect and record an exact local staged revision")
+    action.add_argument("--approve", metavar="REVISION", help="approve an inspected staged revision without a model")
+    action.add_argument("--discard", metavar="REVISION", help="withdraw an unpublished staged revision")
+    review_cmd.add_argument("--reason", help="required human rationale for --approve")
     review_cmd.add_argument("--limit", type=int, default=3, choices=range(1, 9), help="maximum jobs per pass")
     review_cmd.add_argument("--model-backend", choices=("auto", "omp", "agy"), default="auto",
                             help="auto uses OMP first and agy if unavailable")
@@ -234,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         sk_model_cmd.add_argument("--max-cost", type=float, default=0.5, help="estimated USD per run (default: 0.5)")
     args = parser.parse_args(argv)
     cmd = args.command
+    if cmd == "review" and (args.reason is not None) != (args.approve is not None):
+        review_cmd.error("--reason is required with --approve and is not accepted otherwise")
     write = (
         cmd in {"from-script", "from-report", "export-router"}
         or (cmd == "drawers" and args.rebuild)
@@ -243,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             or (args.skill_graph_command == "walk" and args.mark_used)
         ))
         or (cmd == "maintain" and not args.history)
-        or (cmd == "review" and args.publish)
+        or (cmd == "review" and any(value is not None for value in (args.publish, args.inspect, args.approve, args.discard)))
         or (cmd == "schedule" and (args.install or args.remove))
         or getattr(args, "apply", False)
     )
@@ -264,9 +286,6 @@ def main(argv: list[str] | None = None) -> int:
                     invocation=args.invocation, refine=args.refine, force=args.force,
                     existing_dirs=args.existing_skill_dir, run=run,
                 )
-                if report.get("created"):
-                    with SkillGraph(state) as sg:
-                        sg.sync()
                 if run:
                     report["usage"] = run.summary()
             elif cmd == "from-report":
@@ -278,9 +297,6 @@ def main(argv: list[str] | None = None) -> int:
                     refine=args.refine, force=args.force,
                     existing_dirs=args.existing_skill_dir, run=run,
                 )
-                if report.get("created"):
-                    with SkillGraph(state) as sg:
-                        sg.sync()
                 if run:
                     report["usage"] = run.summary()
             elif cmd == "synthesize":
@@ -293,9 +309,6 @@ def main(argv: list[str] | None = None) -> int:
                         sg.sync()
             elif cmd == "import":
                 report = import_skills(state, args.dirs, apply=args.apply)
-                if args.apply:
-                    with SkillGraph(state) as sg:
-                        report["graph"] = sg.sync()
             elif cmd == "audit":
                 roots = args.dirs or [drawer_root(state)]
                 report = audit_skills(roots)
@@ -384,13 +397,25 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     report = {"agent_tasks": full["agent_tasks"], "actions_applied": full["actions_applied"]} if args.next_tasks else full
             elif cmd == "review":
-                from .review import publish, review
+                if args.inspect is not None or args.approve is not None:
+                    from . import approval
 
-                try:
-                    report = publish(state, args.publish) if args.publish else review(
-                        state, run=args.run, limit=args.limit, backend=args.model_backend)
-                except ImportError as exc:
-                    raise RuntimeError("review requires Cortex installed alongside skill-drawer") from exc
+                    report = (approval.inspect(state, args.inspect) if args.inspect is not None else
+                              approval.approve(state, args.approve, args.reason))
+                elif args.discard is not None:
+                    from .staging import discard
+
+                    if not discard(state, args.discard):
+                        raise ValueError("no pending proposal for that revision")
+                    report = {"discarded": True, "revision": args.discard}
+                else:
+                    try:
+                        from .review import publish, review
+
+                        report = publish(state, args.publish) if args.publish is not None else review(
+                            state, run=args.run, limit=args.limit, backend=args.model_backend)
+                    except ImportError as exc:
+                        raise RuntimeError("assisted review requires Cortex installed alongside skill-drawer") from exc
             elif cmd == "schedule" and args.review:
                 from .review_schedule import schedule
 
@@ -404,10 +429,30 @@ def main(argv: list[str] | None = None) -> int:
                     state, calendar=args.calendar, watch_dirs=args.watch_dir,
                     install=args.install, remove=args.remove,
                 )
+            elif cmd == "integrate":
+                from . import integrations, settings
+
+                sub = args.integrate_command
+                if sub == "uninstall":
+                    report = integrations.uninstall(dry_run=args.dry_run)
+                else:
+                    agents = args.agents or settings.load()["agents"] or integrations.detect()
+                    auto_preflight = not args.no_preflight
+                    exe = integrations.default_executable()
+                    if sub == "status":
+                        report = integrations.status(agents, exe, state, auto_preflight, adopt=args.adopt)
+                        report["detected"] = integrations.detect()
+                    else:
+                        report = integrations.install(
+                            agents, exe, state, auto_preflight,
+                            dry_run=args.dry_run, adopt=args.adopt,
+                        )
+                        if not args.dry_run and not report["conflicts"]:
+                            settings.save({"agents": list(dict.fromkeys(agents)), "auto_preflight": auto_preflight})
             else:
                 report = export_router_skill(state, out_dir=args.out, install_harnesses=args.install_harnesses)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 2
     print(json.dumps(report, ensure_ascii=False))
-    return int(bool(report.get("failed") or report.get("usage", {}).get("stopped")))
+    return int(bool(report.get("failed") or report.get("conflicts") or report.get("usage", {}).get("stopped")))

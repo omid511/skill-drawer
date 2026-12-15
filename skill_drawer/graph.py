@@ -22,7 +22,8 @@ from collections import defaultdict
 from functools import cache, lru_cache
 from pathlib import Path
 
-from .query import _CONVERSATIONAL_TERMS, _TASK_BREAK, _QUERY_EXCLUSION
+from .evidence import _Evidence
+from .query import _CONVERSATIONAL_TERMS, _TASK_BREAK, _QUERY_EXCLUSION, _explicit_terms
 from .drawer import (
     DOMAINS,
     SkillRecord,
@@ -80,7 +81,8 @@ def _trigger_groups(text: str) -> list[set[str]]:
     # Each word is required; alternatives within a word share one position.
     groups = []
     for word in text.translate(_TERM_SEPARATORS).split():
-        terms = _scope_terms(word.replace("|", " "))
+        word = word.replace("|", " ")
+        terms = _explicit_terms(word, _scope_terms(word))
         if terms:
             groups.append(terms)
     return groups
@@ -456,22 +458,21 @@ class SkillGraph:
             "edges_by_relation": rel_counts,
         }
 
-    def _resolve_supersedes(self, slug: str) -> tuple[str, list[str]]:
+    def _resolve_supersedes(self, slug: str, eligible) -> tuple[str, list[str]]:
         """Follow any incoming `supersedes` chain (newer --supersedes--> older) to the active canonical skill."""
         chain = [slug]
         seen = {slug}
         cur = slug
         while True:
-            row = self.db.execute(
+            replacements = self.db.execute(
                 "SELECT e.src FROM edges e JOIN skills s ON s.slug=e.src "
                 "WHERE e.dst=? AND e.relation='supersedes' AND s.status='active' "
-                "ORDER BY e.updated_at DESC LIMIT 1",
-                (cur,),
-            ).fetchone()
-            if not row or row["src"] in seen:
+                "ORDER BY e.updated_at DESC, e.src", (cur,),
+            ).fetchall()
+            next_slug = next((row["src"] for row in replacements if eligible(row["src"])), None)
+            if next_slug is None or next_slug in seen:
                 break
-            cur = row["src"]
-            seen.add(cur)
+            cur = next_slug
             chain.append(cur)
         return cur, chain
 
@@ -495,15 +496,13 @@ class SkillGraph:
         mark_used: bool = False,
         curated_only: bool = False,
     ) -> dict:
-        """Bounded progressive-disclosure graph walk.
+        """Return a bounded walk of currently deliverable guides."""
+        return self._walk(query_or_slug, domain=domain, hops=hops, max_nodes=max_nodes,
+                          token_budget=token_budget, mark_used=mark_used, curated_only=curated_only)
 
-        Never reveals the whole graph:
-          1. Picks focal seed(s) scoped by domain + `also_in` cross-domain bridges.
-          2. Auto-redirects superseded skills to their replacement.
-          3. Expands <= `hops` (capped at 2) along `requires`, `precedes`, `complements`.
-          4. Suppresses `conflicts_with` collisions so contradicting skills never load together.
-          5. Marks `load_full: true` only for top focal skill(s) fitting within `token_budget`.
-        """
+    def _walk(self, query_or_slug: str, *, domain: str | None, hops: int,
+              max_nodes: int, token_budget: int, mark_used: bool, curated_only: bool,
+              texts: dict[str, str] | None = None) -> dict:
         hops = max(0, min(hops, 2))
         max_nodes = max(1, min(max_nodes, 8))
         token_budget = max(300, min(token_budget, 8_000))
@@ -527,12 +526,36 @@ class SkillGraph:
             for row in self.db.execute("SELECT slug, domain FROM bridges"):
                 domain_bridges[row["slug"]].add(row["domain"])
 
+        evidence = _Evidence(self.state)
+
+        @cache
+        def candidate(slug: str) -> str | None:
+            row = all_rows.get(slug)
+            if row is None:
+                row = self.db.execute("SELECT path, sha256, sources_json FROM skills WHERE slug=?", (slug,)).fetchone()
+            if row is None or (result := evidence.read(Path(row["path"]))) is None:
+                return None
+            raw, bound = result
+            if ((curated_only or bound or row["sources_json"] != "[]")
+                    and hashlib.sha256(raw.encode()).hexdigest()[:16] != row["sha256"]):
+                return None
+            return raw
+
+        @cache
+        def route(slug: str) -> tuple[str, list[str]] | None:
+            if slug not in all_rows or candidate(slug) is None:
+                return None
+            # Stale evidence doesn't shadow a predecessor; invocation policy still applies.
+            canon, chain = self._resolve_supersedes(slug, lambda dst: candidate(dst) is not None)
+            if all(dst in all_rows for dst in chain):
+                return canon, chain
+
         @cache
         def branches(slug: str) -> dict[str, str]:
             return {dst: reason for dst, reason in self.db.execute(
                 "SELECT dst, reason FROM edges WHERE src=? AND relation='branch' ORDER BY dst", (slug,)
             ) if dst in all_rows and all_rows[dst]["invocation"] == "model"
-                and all_rows[dst]["sources_json"] != "[]" and self._resolve_supersedes(dst)[0] == dst}
+                and all_rows[dst]["sources_json"] != "[]" and (resolved := route(dst)) and resolved[0] == dst}
 
         rankable = [(slug, row, bool(domain and row["domain"] != domain))
                     for slug, row in all_rows.items()
@@ -543,8 +566,9 @@ class SkillGraph:
                 query = _QUERY_EXCLUSION.sub(" ", query)
             # Taxonomy tags can boost a match, but can't identify the task on their own.
             scope = _scope_terms(query)
+            explicit = _explicit_terms(query.translate(_TERM_SEPARATORS), scope)
             distinct = _terms(query.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
-            if len(distinct) < 2:
+            if len(distinct) < 2 and len(explicit) < 2:
                 return []
             terms = _terms(query) - _CONVERSATIONAL_TERMS
             matches = []
@@ -558,10 +582,12 @@ class SkillGraph:
                     # Broad guides opt in to coherent term groups rather than arbitrary pairs.
                     hits = set()
                     for cue in cues:
-                        if len(cue) >= 2 and all(not group.isdisjoint(scope) for group in cue):
+                        if len(cue) >= 2 and all(not group.isdisjoint(explicit) for group in cue):
                             for group in cue:
-                                hits.update(group & scope)
+                                hits.update(group & explicit)
                 else:
+                    if len(distinct) < 2:
+                        continue
                     hits = distinct & triggers
                     if curated_only:
                         hits -= _TOPIC_ONLY
@@ -585,16 +611,19 @@ class SkillGraph:
 
         def linked_matches(query: str) -> list[tuple[float, str, set[str]]]:
             matches = rank(query)
-            if max_nodes > 1 and len(matches) > 1:
+            primary = next((match for match in matches if route(match[1])), None)
+            if primary is None:
+                return []
+            if max_nodes > 1:
                 # Within a clause, require independent evidence and an authored link.
-                _, first, hits = matches[0]
+                _, first, hits = primary
                 for candidate in matches[1:]:
                     _, other, extra = candidate
-                    if hits - extra and extra - hits and (
+                    if hits - extra and extra - hits and route(other) and (
                         other in branches(first) or first in branches(other)
                     ):
-                        return [matches[0], candidate]
-            return matches[:1]
+                        return [primary, candidate]
+            return [primary]
 
         if exact in all_rows:
             seeds = [(100.0, exact, set())]
@@ -646,12 +675,13 @@ class SkillGraph:
                 conflict_set.add(edge["dst"])
 
         # Seed up to 2 top matches
-        for score, raw_slug, _ in seeds[:4]:
+        for score, raw_slug, _ in seeds:
             if len(selected) >= min(2, max_nodes):
                 break
-            canon, chain = self._resolve_supersedes(raw_slug)
-            if any(slug not in all_rows for slug in chain):
+            resolved = route(raw_slug)
+            if resolved is None:
                 continue
+            canon, chain = resolved
             if canon != raw_slug:
                 redirects.append({"from": raw_slug, "to": canon, "chain": chain})
             if canon in selected:
@@ -693,11 +723,10 @@ class SkillGraph:
                 ).fetchall()
                 for nb in neighbors:
                     dst = nb["dst"]
-                    if dst not in all_rows:
+                    resolved = route(dst)
+                    if resolved is None:
                         continue
-                    canon, chain = self._resolve_supersedes(dst)
-                    if any(slug not in all_rows for slug in chain):
-                        continue
+                    canon, chain = resolved
                     selected[cur]["edges_out"].append({
                         "relation": nb["relation"], "target": dst, "reason": nb["reason"],
                     })
@@ -744,6 +773,10 @@ class SkillGraph:
                 allocated_tokens += row["tokens"]
                 if marked_used:
                     used_slugs.append(row["slug"])
+                if texts is not None:
+                    raw = candidate(row["slug"])
+                    assert raw is not None
+                    texts[row["slug"]] = raw
             nodes_out.append({
                 "slug": row["slug"],
                 "role": node["role"],
@@ -1006,13 +1039,13 @@ class SkillGraph:
         ).fetchone():
             self.sync()
 
-        walked = self.walk(
+        texts: dict[str, str] = {}
+        walked = self._walk(
             task,
             domain=domain,
             hops=hops,
             max_nodes=max_nodes,
-            token_budget=token_budget,
-            curated_only=preflight,
+            token_budget=token_budget, mark_used=False, curated_only=preflight, texts=texts,
         )
         hydrated = []
         pointers = []
@@ -1022,36 +1055,30 @@ class SkillGraph:
             skill_path = Path(node["path"])
             location = f"{node['domain']}/{node['subcategory']}"
             tokens = node["tokens"]
-            if node["load_full"] and skill_path.is_file():
-                try:
-                    raw = skill_path.read_text(encoding="utf-8", errors="replace")
-                except FileNotFoundError:
-                    pass
-                else:
-                    if preflight and hashlib.sha256(raw.encode()).hexdigest()[:16] != node["sha256"]:
-                        continue  # Do not inject a changed body under stale invocation or scope metadata.
-                    tokens = estimate_tokens(raw)
-                    if allocated_tokens + tokens <= budget["limit"]:
-                        _, body = _parse_frontmatter(raw)
-                        skill_dir = skill_path.parent
-                        hydrated.append({
-                            "slug": node["slug"],
-                            "role": node["role"],
-                            "location": location,
-                            "also_domains": node["also_domains"],
-                            "via_bridge": node["via_bridge"],
-                            "tokens": tokens,
-                            "health_score": node["health_score"],
-                            "directory": str(skill_dir),
-                            "scripts": [str(skill_dir / rel) for rel in node["scripts"]],
-                            # Evidence-only decisions should not add routine context.
-                            "references": [str(skill_dir / rel) for rel in node["references"]
-                                           if not preflight or rel != "references/synthesis.md" or rel in body],
-                            "body": _guide_body(body, task if preflight and task != node["slug"] else None),
-                            "branches": node["branches"],
-                        })
-                        allocated_tokens += tokens
-                        continue
+            if node["load_full"]:
+                raw = texts[node["slug"]]
+                tokens = estimate_tokens(raw)
+                if allocated_tokens + tokens <= budget["limit"]:
+                    _, body = _parse_frontmatter(raw)
+                    skill_dir = skill_path.parent
+                    hydrated.append({
+                        "slug": node["slug"],
+                        "role": node["role"],
+                        "location": location,
+                        "also_domains": node["also_domains"],
+                        "via_bridge": node["via_bridge"],
+                        "tokens": tokens,
+                        "health_score": node["health_score"],
+                        "directory": str(skill_dir),
+                        "scripts": [str(skill_dir / rel) for rel in node["scripts"]],
+                        # Evidence-only decisions should not add routine context.
+                        "references": [str(skill_dir / rel) for rel in node["references"]
+                                       if not preflight or rel != "references/synthesis.md" or rel in body],
+                        "body": _guide_body(body, task if preflight and task != node["slug"] else None),
+                        "branches": node["branches"],
+                    })
+                    allocated_tokens += tokens
+                    continue
             pointers.append({
                 "slug": node["slug"],
                 "role": node["role"],

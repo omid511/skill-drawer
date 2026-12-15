@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from skill_drawer.drawer import (
+    _import_approved,
     audit_skills,
     create_skill_from_scripts,
     drawer_root,
@@ -25,6 +28,14 @@ from skill_drawer.drawer import (
 
 
 class SkillDrawerTests(unittest.TestCase):
+    def _approve(self, state, revision):
+        command = [sys.executable, "-m", "skill_drawer", "--state", str(state), "review"]
+        subprocess.check_output([*command, "--inspect", revision], text=True, timeout=5)
+        subprocess.check_output(
+            [*command, "--approve", revision, "--reason", "Checked fixture scope and evidence"],
+            text=True, timeout=5,
+        )
+
     def _write_script(self, directory: Path, name: str, content: str) -> Path:
         path = directory / name
         path.write_text(content, encoding="utf-8")
@@ -58,7 +69,13 @@ class SkillDrawerTests(unittest.TestCase):
             preview = import_skills(state, [flat, managed])
             self.assertFalse(drawer_root(state).exists())
             applied = import_skills(state, [flat, managed], apply=True)
-            self.assertEqual(preview["plan"], applied["plan"])
+            self.assertEqual((applied["imported"], applied["staged"]), (0, 3))
+            self.assertFalse(drawer_root(state).exists())
+            self.assertEqual(preview["plan"], [
+                {key: entry[key] for key in planned}
+                for planned, entry in zip(preview["plan"], applied["plan"], strict=True)
+            ])
+            self.assertTrue(all(entry["revision"] for entry in applied["plan"]))
             plan = {entry["slug"]: entry for entry in applied["plan"]}
             for slug, domain, subcategory in (
                 ("styled", "backend", "delivery"),
@@ -67,8 +84,10 @@ class SkillDrawerTests(unittest.TestCase):
                 entry = plan[slug]
                 self.assertEqual((entry["domain"], entry["subcategory"], entry["confidence"]),
                                  (domain, subcategory, 1.0))
-                copied = drawer_root(state) / "drawers" / domain / subcategory / slug / "SKILL.md"
+                copied = Path(entry["skill"])
                 self.assertEqual(load_skill_file(copied).invocation, "user")
+                self._approve(state, entry["revision"])
+                self.assertEqual(load_skill_file(Path(entry["target"]) / "SKILL.md").invocation, "user")
             self.assertEqual(plan["inferred"]["domain"], "frontend")
             self.assertLess(plan["inferred"]["confidence"], 1.0)
             self.assertEqual(explicit.read_text(encoding="utf-8"), source_text)
@@ -89,17 +108,21 @@ class SkillDrawerTests(unittest.TestCase):
 
             preview = import_skills(state, [flat, other])
             applied = import_skills(state, [flat, other], apply=True)
-            self.assertEqual(preview["plan"], applied["plan"])
+            self.assertEqual(preview["unique_skills"], applied["unique_skills"] + 1)
             self.assertEqual(preview["skipped_existing"], 1)  # Link points into the drawer.
-            self.assertEqual(applied["skipped_existing"], 3)
-            self.assertEqual(applied["imported"], 1)
+            self.assertEqual(applied["skipped_existing"], 2)
+            self.assertEqual((applied["imported"], applied["staged"]), (0, 1))
+            accepted, = [entry for entry in applied["plan"] if "revision" in entry]
+            self.assertEqual(Path(accepted["source"]), flat / "new")
             self.assertEqual(
                 [(entry["slug"], entry["conflict"]["reason"]) for entry in applied["plan"] if "conflict" in entry],
                 [("new", "planned_slug"), ("existing", "existing_slug"), ("new", "planned_slug")],
             )
+            self.assertEqual(set(drawer.glob("*/*/*/SKILL.md")), {existing})
+            self.assertEqual(existing.read_text(encoding="utf-8"), source_text)
+            self._approve(state, accepted["revision"])
             self.assertEqual(set(drawer.glob("*/*/*/SKILL.md")),
                              {existing, drawer / "backend" / "original" / "new" / "SKILL.md"})
-            self.assertEqual(existing.read_text(encoding="utf-8"), source_text)
 
     def test_merge_keeps_both_relative_bundles_and_stricter_invocation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,8 +160,9 @@ class SkillDrawerTests(unittest.TestCase):
             preview = import_skills(state, [flat])
             self.assertEqual(len(list(drawer.glob("*/*/SKILL.md"))), 8)
             applied = import_skills(state, [flat], apply=True)
-            self.assertEqual(preview["plan"], applied["plan"])
-            self.assertEqual(applied["imported"], 2)
+            self.assertEqual((applied["imported"], applied["staged"]), (0, 2))
+            self.assertEqual({entry["slug"] for entry in applied["plan"] if "revision" in entry},
+                             {"fill-bucket", "fill-domain"})
             self.assertEqual(applied["skipped_existing"], 0)
             self.assertEqual(
                 {entry["slug"]: entry["conflict"] for entry in applied["plan"] if "conflict" in entry},
@@ -147,6 +171,11 @@ class SkillDrawerTests(unittest.TestCase):
                     "overflow-domain": {"reason": "capacity", "scope": "domain", "limit": 6},
                 },
             )
+            self.assertEqual(len(list((drawer / "a").glob("*/SKILL.md"))), 4)
+            self.assertEqual({p.name for p in drawer.iterdir() if p.is_dir()}, set("abcde"))
+            for entry in applied["plan"]:
+                if "revision" in entry:
+                    self._approve(state, entry["revision"])
             self.assertEqual(len(list((drawer / "a").glob("*/SKILL.md"))), 5)
             self.assertEqual({p.name for p in drawer.iterdir() if p.is_dir()}, set("abcdef"))
 
@@ -181,12 +210,15 @@ class SkillDrawerTests(unittest.TestCase):
                 [eval_script],
                 use_when="running LLM benchmark eval suites to catch accuracy regressions",
             )
-            self.assertTrue(res_ai["created"])
+            self.assertFalse(res_ai["created"])
+            self.assertTrue(res_ai["staged"])
             self.assertTrue(res_ai["location"].startswith("ai-research/evals/"))
             self.assertIn("scripts/run_eval.py", res_ai["scripts"])
             self.assertIn("references/script-reference.md", res_ai["references"])
             self.assertGreaterEqual(res_ai["audit_score"], 90)
             self.assertGreater(res_ai["context_reduction_pct"], 0)
+            self.assertEqual(list_drawers(state)["total_skills"], 0)
+            self._approve(state, res_ai["revision"])
 
             res_fe = create_skill_from_scripts(
                 state,
@@ -194,8 +226,10 @@ class SkillDrawerTests(unittest.TestCase):
                 [ui_script],
                 use_when="auditing frontend CSS typography and color contrast accessibility",
             )
-            self.assertTrue(res_fe["created"])
+            self.assertFalse(res_fe["created"])
+            self.assertTrue(res_fe["staged"])
             self.assertTrue(res_fe["location"].startswith("frontend/"))
+            self._approve(state, res_fe["revision"])
 
             # Tier 0 drawer map exists and lists both domains
             tier0 = list_drawers(state)
@@ -298,7 +332,10 @@ class SkillDrawerTests(unittest.TestCase):
 
             applied = import_skills(state, [flat], apply=True)
             self.assertTrue(applied["applied"])
-            self.assertEqual(applied["imported"], 5)
+            self.assertEqual((applied["imported"], applied["staged"]), (0, 5))
+            self.assertEqual({entry["slug"] for entry in applied["plan"] if "revision" in entry},
+                             {"frontend-style", "ui-bloat", "caveman", "caveman-commit", "caveman-review"})
+            self.assertEqual(_import_approved(state, [flat], apply=True)["imported"], 5)
 
             # Optimize ui-bloat
             opt = optimize_skill(state, "ui-bloat", apply=True)

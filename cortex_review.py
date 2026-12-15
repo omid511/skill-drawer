@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import cortex_synthesis_maintenance as fixtures
-from skill_drawer.drawer import create_skill_from_reports, import_skills
+from skill_drawer.drawer import _build_from_reports, _import_approved
 from skill_drawer.graph import SkillGraph
 from skill_drawer.preflight import preflight
 from skill_drawer.review import publish, review
@@ -32,7 +32,7 @@ class ReviewTests(unittest.TestCase):
         path = self.path.parent.parent / original['id'] / 'report.json'
         path.parent.mkdir()
         path.write_text(json.dumps(original))
-        made = create_skill_from_reports(self.state, 'cache-audit', [original], use_when='auditing prompt cache hits')
+        made = _build_from_reports(self.state, 'cache-audit', [original], use_when='auditing prompt cache hits')
         return Path(made['skill'])
 
     def test_create_requires_current_approval_and_never_charges_for_discovery(self):
@@ -98,7 +98,7 @@ class ReviewTests(unittest.TestCase):
         path = folder / 'SKILL.md'
         path.write_text('---\nname: layout-check\ndescription: Check rendering time.\n---\n' +
                         'Measure rendering time.\n' * 240)
-        import_skills(self.state, [src], apply=True)
+        _import_approved(self.state, [src], apply=True)
         (self.state / 'skill-drawer/maintenance-config.json').write_text(json.dumps({'watch_dirs': [str(src)]}))
         path.write_text(path.read_text() + 'Report cold and warm runs separately.\n')
         with patch.object(Reviewer, 'ask', return_value=({'action': 'reconcile', 'reason': 'Add cold runs.'}, 'omp')) as ask:
@@ -118,7 +118,7 @@ class ReviewTests(unittest.TestCase):
             (folder / 'scripts' / 'tool.sh').write_text('private payload')
             (folder / 'SKILL.md').write_text(f'---\nname: {slug}\ndescription: Check rendering time for {slug}.\n'
                                             'sources: ["manual"]\n---\nMeasure the rendering time.\n')
-        import_skills(self.state, [src], apply=True)
+        _import_approved(self.state, [src], apply=True)
         with SkillGraph(self.state) as graph:
             graph.sync()
         def decide(packet):

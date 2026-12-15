@@ -8,6 +8,14 @@ import subprocess
 _NAME = 'skill-drawer-review'
 _MARK = '# Managed by skill-drawer schedule --review\n'
 
+def _systemd_arg(value: str) -> str:
+    if not value.isprintable():
+        raise ValueError('unsupported argument for systemd')
+    if any(c.isspace() or c in "'\"\\%$" for c in value):
+        return json.dumps(value, ensure_ascii=False).replace('%', '%%').replace('$', '$$')
+    return value
+
+
 
 def schedule(state: Path, calendar: str, *, install: bool, remove: bool) -> dict:
     if not calendar.isprintable() or not calendar.strip() or '%' in calendar:
@@ -18,10 +26,9 @@ def schedule(state: Path, calendar: str, *, install: bool, remove: bool) -> dict
     location = str(state.resolve())
     if not location.isprintable() or '\\' in location:
         raise ValueError('unsupported state directory for systemd')
-    def argument(value):
-        return json.dumps(value, ensure_ascii=False).replace('%', '%%').replace('$', '$$')
+    argument = _systemd_arg
     base = location.replace('%', '%%')
-    command = f'{argument(binary)} --state {argument(location)} review --run --model-backend auto --limit 3'
+    command = f'{argument(binary)} --state {argument(location)} review --run --limit 3'
     units = {
         'service': f'''[Unit]
 Description=Review changed Skill Drawer neighborhoods
@@ -34,10 +41,11 @@ ExecStart={command}
 StandardOutput=null
 ''',
         'path': f'''[Unit]
-Description=Observe approved findings and newly indexed guides
+Description=Observe approved findings, indexed guides and staged arrivals
 [Path]
 PathChanged={base}/reviewed.sqlite3
 PathChanged={base}/skill-drawer/catalog.json
+PathChanged={base}/skill-proposals
 [Install]
 WantedBy=default.target
 ''',

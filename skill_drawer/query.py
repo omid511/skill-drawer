@@ -18,3 +18,10 @@ _QUERY_EXCLUSION = re.compile(
     r"|(?:do not|don['’]t)\s+(?:include|recommend|suggest|use)\s+))([^.!?;,\n]+)",
     re.IGNORECASE,
 )
+
+_EXPLICIT_SCOPE = re.compile(r"\b(files?|tasks?|codes?)\b", re.I)
+
+
+def _explicit_terms(text: str, scope: set[str]) -> set[str]:
+    # These generic nouns carry meaning only inside a declared trigger.
+    return scope | {term.lower().removesuffix("s") for term in _EXPLICIT_SCOPE.findall(text)}

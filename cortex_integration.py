@@ -8,13 +8,21 @@ import unittest
 from pathlib import Path
 
 from ig_graph import KnowledgeGraph, select_finding
-from skill_drawer.drawer import create_skill_from_reports
+from skill_drawer.drawer import _build_from_reports, create_skill_from_reports
 from skill_drawer.graph import SkillGraph, format_resolved_markdown
 from skill_drawer.maintain import run_maintenance
 from skill_drawer.preflight import preflight
 
 
 class CortexIntegrationTests(unittest.TestCase):
+    def _approve_revision(self, state, revision, reason):
+        command = [sys.executable, "-m", "skill_drawer", "--state", str(state), "review"]
+        subprocess.check_output([*command, "--inspect", revision], text=True, timeout=5)
+        approved = json.loads(subprocess.check_output(
+            [*command, "--approve", revision, "--reason", reason], text=True, timeout=5,
+        ))
+        self.assertTrue(approved["published"])
+
     def test_inbox_requires_reviewed_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
@@ -46,8 +54,8 @@ class CortexIntegrationTests(unittest.TestCase):
             preview = run_maintenance(state, apply=False)
             self.assertEqual(len(preview["inbox"]["new_skill_candidates"]), 1)
 
-            made = create_skill_from_reports(state, "prompt-cache-eval", [rep],
-                                              use_when="measuring prompt cache hit ratio on golden eval sets")
+            made = _build_from_reports(state, "prompt-cache-eval", [rep],
+                                       use_when="measuring prompt cache hit ratio on golden eval sets")
             self.assertTrue(made["created"])
             self.assertFalse(run_maintenance(state)["inbox"]["drift_candidates"])
             self.assertEqual(preflight(state, "Measure prompt cache hit ratio on golden eval sets")["skills"],
@@ -83,7 +91,13 @@ class CortexIntegrationTests(unittest.TestCase):
                                        "gaps": ["Version unknown."]}, "links": []}
                 reports.append(select_finding(report, "t2", "Required partition check.", for_skill=True))
             reports.append(dict(reports[0], id="corroboration"))
+            for report in reports:
+                report_path = state / "posts" / report["id"] / "report.json"
+                report_path.parent.mkdir(parents=True)
+                report_path.write_text(json.dumps(report), encoding="utf-8")
             created = create_skill_from_reports(state, "partition-checks", reports + [reports[0]])
+            self.assertFalse(created["created"])
+            self.assertTrue(created["staged"])
             guide = Path(created["skill"])
             self.assertLessEqual(created["skill_md_tokens"], 1200)
             self.assertEqual(created["unique_steps"], 8)
@@ -99,6 +113,7 @@ class CortexIntegrationTests(unittest.TestCase):
                              [(r["id"], "t2", r["admissions"]["t2"]["fingerprint"], r["analysis"]["insights"][1]["evidence"])
                               for r in reports])
             self.assertEqual(evidence["sources"][0]["gaps"], ["Version unknown."])
+            self._approve_revision(state, created["revision"], "Verified partition steps and source citations")
             duplicate = create_skill_from_reports(state, "unrelated-slug", [reports[0]], use_when="checking a data segment")
             self.assertTrue(duplicate["blocked_by_overlap"])
             self.assertEqual(duplicate["overlaps"][0]["slug"], "partition-checks")
@@ -240,6 +255,9 @@ class CortexIntegrationTests(unittest.TestCase):
             self.assertTrue(knowledge["reference_only"])
             self.assertFalse(knowledge["created"])
             fake_report = select_finding(fake_report, "t1", "Useful technique", for_skill=True)
+            report_path = state / "posts" / fake_report["id"] / "report.json"
+            report_path.parent.mkdir(parents=True)
+            report_path.write_text(json.dumps(fake_report), encoding="utf-8")
 
             res = create_skill_from_reports(
                 state,
@@ -248,7 +266,9 @@ class CortexIntegrationTests(unittest.TestCase):
                 use_when="orienting inside an unfamiliar codebase with a local map",
                 not_for="financial data",
             )
-            self.assertTrue(res["created"])
+            self.assertFalse(res["created"])
+            self.assertTrue(res["staged"])
+            self.assertGreater(res["skill_md_tokens"], 0)
             self.assertEqual(res["location"], "agent-ops/codebase-mapping/mapping-codebases-with-floorplan")
             self.assertTrue(Path(res["skill"]).is_file())
             self.assertTrue(Path(res["reference"]).is_file())
@@ -258,9 +278,9 @@ class CortexIntegrationTests(unittest.TestCase):
             self.assertIn("references/projects.md", guide.read_text())
             self.assertIn("https://github.com/haydenschmitty/floorplan",
                           (guide.parent / "references/projects.md").read_text())
-            with SkillGraph(state) as graph:
-                graph.sync()
             title = fake_report["analysis"]["insights"][0]["title"]
+            self.assertEqual(preflight(state, title)["skills"], [])
+            self._approve_revision(state, res["revision"], "Checked the cited mapping technique")
             self.assertEqual(preflight(state, title)["skills"], ["mapping-codebases-with-floorplan"])
             for query in ("Run a static scan", title + " for financial data"):
                 self.assertEqual(preflight(state, query)["skills"], [])

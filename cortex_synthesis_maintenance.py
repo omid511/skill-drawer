@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from ig_graph import select_finding
-from skill_drawer.drawer import create_skill_from_reports
+from skill_drawer.drawer import _build_from_reports, create_skill_from_reports
 from skill_drawer.graph import SkillGraph
 from skill_drawer.maintain import run_maintenance
 from skill_drawer.preflight import preflight
@@ -20,7 +20,7 @@ class SynthesisMaintenanceTests(unittest.TestCase):
         self.original = self.reviewed_report("OrigEval001", "Log prompt cache hit ratio on golden eval sets.")
         self.additional = self.reviewed_report("MoreEval001", "Measure prompt cache hit ratio on held-out eval sets.")
         self.save_report(self.original)
-        made = create_skill_from_reports(
+        made = _build_from_reports(
             self.state, "prompt-cache-eval", [self.original],
             use_when="measuring prompt cache hit ratio on golden eval sets",
         )

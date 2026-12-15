@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from skill_drawer.drawer import drawer_root, rebuild_indexes
+from skill_drawer.drawer import _build_from_scripts, _import_approved, drawer_root, rebuild_indexes
 from skill_drawer.graph import SkillGraph, format_resolved_markdown
 from skill_drawer.maintain import configure_schedule, maintenance_history, run_maintenance
 from skill_drawer.preflight import BODY_TOKENS, INPUT_LIMIT, preflight, render_preflight
@@ -162,11 +162,14 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             self.assertEqual(len(preview["watch_arrivals"]), 1)
 
             # Apply safe maintenance
-            applied = run_maintenance(state, apply=True, watch_dirs=[watch_dir])
+            applied = run_maintenance(state, apply=True, watch_dirs=[watch_dir], import_new=True)
             self.assertEqual(applied["mode"], "apply")
             actions = {a["action"] for a in applied["actions_applied"]}
             self.assertIn("archive_superseded", actions)
             self.assertIn("optimize", actions)
+            self.assertIn("stage_watched", actions)
+            arrival, = [task for task in applied["agent_tasks"] if task["kind"] == "staged_arrival"]
+            self.assertEqual(arrival["command"], f"skill-drawer review --inspect {arrival['revision']}")
             self.assertEqual(applied["after"]["active_skills"], 2)  # old-mapper archived!
             self.assertLess(applied["after"]["total_tokens"], applied["before"]["total_tokens"])
             compact = profiler.read_text()
@@ -196,7 +199,8 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
                                               "description: Use when measuring latency. Not for CSS.\n---\n\nVerify the trace.\n")
             trace = source / "references/trace.md"
             trace.write_text("Use milliseconds.")
-            run_maintenance(state, apply=True, watch_dirs=[watch], import_new=True)
+            self.assertEqual(_import_approved(state, [watch], apply=True)["imported"], 1)
+            run_maintenance(state, apply=True, watch_dirs=[watch])
             installed = drawer_root(state) / "drawers/backend/performance/measure/references/trace.md"
             self.assertFalse(run_maintenance(state)["watch_arrivals"])
             trace.write_text("Use microseconds.")
@@ -306,7 +310,7 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             for slug_i, trig_i in distinct:
                 sc = root / f"{slug_i}.py"
                 sc.write_text(f'"""{trig_i}."""\ndef run(): pass\n', encoding="utf-8")
-                res = create_skill_from_scripts(
+                res = _build_from_scripts(
                     state, slug_i, [sc],
                     use_when=trig_i,
                     domain="ai-research", subcategory="evals",
@@ -342,8 +346,15 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             ext.mkdir()
             router = export_router_skill(state)
             (ext / "skill-drawer").symlink_to(Path(router["router_skill"]).parent)
-            imp = import_skills(state, [ext], apply=True)
+            preview = import_skills(state, [ext])
+            self.assertEqual(preview["skipped_existing"], 1)
+            unlinked = root / "unlinked-skills" / "skill-drawer"
+            unlinked.mkdir(parents=True)
+            (unlinked / "SKILL.md").write_bytes(Path(router["router_skill"]).read_bytes())
+            imp = import_skills(state, [ext, unlinked.parent], apply=True)
             self.assertEqual(imp["imported"], 0)
+            self.assertEqual(imp["staged"], 0)
+            self.assertEqual(imp["plan"], [])
             self.assertEqual(imp["skipped_existing"], 1)
 
     def test_resolve_ignores_weak_and_excluded_skill_triggers(self):
@@ -570,10 +581,12 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             run_maintenance(state, apply=True, consolidate_sprawl=True)
             self.assertEqual(reference.read_text(), "Use indirect light.")
             (watch / "studio-camera/SKILL.md").write_text(guide.read_text().replace("studio-camera", "old-studio"))
-            run_maintenance(state, apply=True, import_new=True, watch_dirs=[watch])
+            self.assertEqual(_import_approved(state, [watch], apply=True)["imported"], 1)
+            run_maintenance(state, apply=True, watch_dirs=[watch])
             old = drawer_root(state) / "drawers/frontend/visual-design/old-studio"
             old.rename(state / "archived")
-            run_maintenance(state, apply=True, import_new=True, watch_dirs=[watch])
+            result = run_maintenance(state, apply=True, import_new=True, watch_dirs=[watch])
+            self.assertNotIn("staged_arrival", {task["kind"] for task in result["agent_tasks"]})
             self.assertFalse(old.exists())
 
     def test_resolve_markdown_lists_bundle_paths_once_without_hiding_later_files(self):
