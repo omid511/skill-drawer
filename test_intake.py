@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -125,6 +126,7 @@ class IntakeTests(unittest.TestCase):
             drawer.create_skill_from_scripts(self.state, "manifest-verify", [source])
         self.assertEqual(list(staging.pending(self.state)), [])
 
+    @unittest.skipUnless(importlib.util.find_spec("ig_graph"), "requires optional yt-cortex")
     def test_report_withdrawal_blocks_approval_and_removes_active_discovery(self):
         from ig_graph import select_finding
 
