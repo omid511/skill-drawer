@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import cortex_synthesis_maintenance as fixtures
+try:
+    from tests import cortex_synthesis_maintenance as fixtures
+except ImportError:
+    import cortex_synthesis_maintenance as fixtures
 from skill_drawer.drawer import _build_from_reports, _import_approved
 from skill_drawer.graph import SkillGraph
 from skill_drawer.preflight import preflight

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import loadPreflight from "./integrations/skill-drawer-preflight";
+import loadPreflight from "../integrations/skill-drawer-preflight";
 
 type Block = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const user = (content: string | Block[]) => ({ role: "user", content });

@@ -336,7 +336,7 @@ def run(case: dict, *, preflight_off: bool = False) -> dict:
             counts = Counter()
             if case.get("retrieval_only"):
                 arm = case.get("arm", "live")
-                integrations = Path(__file__).resolve().parent / "integrations"
+                integrations = Path(__file__).resolve().parent.parent / "integrations"
                 env = dict(os.environ, DRAWER_EVAL_ARM=arm, DRAWER_EVAL_AUDIT=str(audit),
                            DRAWER_EVAL_ORACLE=oracle_notes(case) if arm == "oracle" else "")
                 command[command.index("--tools") + 1] = "read" if arm == "none" else "read,bash"

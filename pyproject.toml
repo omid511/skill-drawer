@@ -1,6 +1,6 @@
 [project]
 name = "skill-drawer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local, bounded skill discovery and progressive disclosure for coding agents"
 readme = "README.md"
 license = "MIT"

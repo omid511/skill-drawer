@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from eval_skill_navigation import MODEL, grade, main, summarize, summarize_knowledge
+from evals.eval_skill_navigation import MODEL, grade, main, summarize, summarize_knowledge
 
 
 def event(role, content, **fields):
@@ -181,7 +181,7 @@ class SkillNavigationScoringTests(unittest.TestCase):
             path.write_text(json.dumps(manifest), encoding="utf-8")
             args = ["eval_skill_navigation", "--manifest", str(path), "--retrieval-only"]
             with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output, patch(
-                "eval_skill_navigation.run", side_effect=lambda case, **_: grade(case, trace, 0, 1)
+                "evals.eval_skill_navigation.run", side_effect=lambda case, **_: grade(case, trace, 0, 1)
             ):
                 self.assertEqual(main(), 0)
         row = json.loads(output.getvalue().splitlines()[1])

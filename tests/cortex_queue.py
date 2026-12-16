@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import cortex_synthesis_maintenance as fixtures
+try:
+    from tests import cortex_synthesis_maintenance as fixtures
+except ImportError:
+    import cortex_synthesis_maintenance as fixtures
 from skill_drawer.cli import locked_state
 from skill_drawer.drawer import _import_approved, create_skill_from_reports, drawer_root, import_skills, load_skill_file
 from skill_drawer.intake import _file_digest

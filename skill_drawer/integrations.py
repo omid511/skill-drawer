@@ -534,8 +534,7 @@ def sync_installed(state: Path, *, executable: Path | None = None, adopt: bool =
     from . import settings
 
     cfg = settings.load()
-    default_state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ig-sync"
-    configured_state = Path(cfg["state"]) if cfg["state"] else default_state
+    configured_state = Path(cfg["state"]) if cfg["state"] else settings.default_state_dir()
     if state.resolve() != configured_state.resolve():
         return None
     agents = cfg["agents"] or detect()

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { allowed } from "./integrations/retrieval-only";
+import { allowed } from "../integrations/retrieval-only";
 
 test("only guide reads and literal read-only lookups are allowed", () => {
 	for (const path of ["skill://impeccable", "skill://research-engine/references/design.md:1-10"]) {

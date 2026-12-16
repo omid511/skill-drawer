@@ -20,10 +20,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python -m py_compile skill_drawer/*.py test_*.py
+        run: python -m py_compile skill_drawer/*.py tests/*.py evals/*.py
 
       - name: Run standalone unit tests
-        run: python -I -m unittest discover -s . -p "test_*.py" -v
+        run: python -I -m unittest discover -s tests -t . -p "test_*.py" -v
 
   test-cortex-integration:
     runs-on: ubuntu-latest
@@ -39,8 +39,8 @@ jobs:
 
       - name: Run full unit + Cortex integration suites
         run: |
-          .venv/bin/python -m unittest discover -s . -p "test_*.py"
-          .venv/bin/python -m unittest cortex_integration cortex_review cortex_synthesis_maintenance cortex_evidence cortex_queue
+          .venv/bin/python -m unittest discover -s tests -t . -p "test_*.py"
+          .venv/bin/python -m unittest discover -s tests -t . -p "cortex_*.py"
 
   build:
     runs-on: ubuntu-latest

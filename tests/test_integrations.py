@@ -204,6 +204,14 @@ class IntegrationTests(unittest.TestCase):
         })
         self.assertEqual(preflight.render_preflight(self.state, echo, "agy-hook"), "{}")
 
+    def test_default_state_dir_prefers_skill_drawer_unless_legacy_ig_sync_exists(self) -> None:
+        fresh_xdg = self.home / "fresh-state"
+        fresh_xdg.mkdir()
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(fresh_xdg)}, clear=False):
+            self.assertEqual(settings.default_state_dir(), fresh_xdg / "skill-drawer")
+            (fresh_xdg / "ig-sync").mkdir()
+            self.assertEqual(settings.default_state_dir(), fresh_xdg / "ig-sync")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,26 +6,24 @@
 [![Dependencies: zero required](https://img.shields.io/badge/deps-zero%20required-brightgreen.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Local, bounded skill discovery and progressive disclosure for coding agents. Keep hundreds of reusable procedures outside permanent prompt context: one tiny Tier-0 router handles explicit lookups, optional turn-start hooks attach only relevant guides within a strict token budget, and long branches stay on disk until needed.
-
-> **Optional companion:** [saved-sync](https://github.com/omid511/ig-sync) (`uv tool install 'saved-sync[instagram]'`) feeds curated Instagram Reels and YouTube knowledge into the same local state. `skill-drawer` works completely standalone with zero required dependencies.
+Local, bounded skill discovery and progressive disclosure for coding agents (**Claude Code**, **Codex**, **Antigravity**, **OMP**, and **`.agents`**). Keep dozens or hundreds of `SKILL.md` guides outside permanent prompt context: one tiny Tier-0 router handles explicit lookups, optional turn-start preflight hooks attach only relevant guides within a strict token budget, and long branches stay on disk until needed.
 
 ```mermaid
 flowchart LR
-    A[User Prompt] --> B[Preflight Hook / Router]
-    B --> C[SQLite Skill Graph + Optional MiniLM]
+    A[User Prompt] --> B[Preflight Hook / Tier-0 Router]
+    B --> C[SQLite Typed Skill Graph]
     C --> D[Token-Bounded Hydrated Guide]
     D --> E[Conditional Branches & References on Demand]
-    F[Scripts / Folders / saved-sync Reports] --> G[Staged Intake & Human Approval]
+    F[Existing Skills / Scripts / Optional saved-sync] --> G[Staged Intake & Human Approval]
     G --> C
 ```
 
 ### Key Properties
-- **Zero-dependency core:** Pure Python 3.11+ stdlib (`sqlite3`) for catalog indexing, graph traversal, routing, preflight hooks, and harness management.
+- **Zero-dependency core:** Pure Python 3.11+ stdlib (`sqlite3`) for catalog indexing, graph traversal, routing, auditing, preflight hooks, and harness management.
 - **Bounded progressive disclosure:** Strict token budgets (`--budget 1800`), 1-hop typed skill graph (`depends_on`, `extends`, `supersedes`, `conflicts_with`), and conditional `<!-- when: ... -->` blocks keep prompt overhead tiny.
-- **One-command harness sync:** Installs and tracks local copies of the router, navigation rules, and preflight hooks across **OMP**, **Antigravity + all T3 Code profiles**, **Claude Code**, **Codex**, and **`.agents`** without symlinks into `~/.local/state/`.
-- **Staged human-in-the-loop intake:** New imports, script-derived guides, and report syntheses stage into `skill-proposals/` with diffs, risk hints, and neighbor overlap checks before explicit approval.
-- **Optional semantic neighborhood review:** Local MiniLM ranking (`[semantic]`) + quota-aware model failover across `omp`, `agy`, `openai`, `google`, `openrouter`, and OpenAI-compatible `api` endpoints.
+- **One-command harness sync:** Installs and SHA-256-tracks local copies of the router, navigation rules, and preflight hooks across **Claude Code**, **Codex**, **Antigravity**, **OMP**, and **`.agents`** without symlinks into `~/.local/state/`.
+- **Staged human-in-the-loop intake:** New imports and script-derived guides stage into `skill-proposals/` with diffs, risk hints, and neighbor overlap checks before explicit approval.
+- **Optional semantic ranking & review:** Local MiniLM ranking (`[semantic]`) + quota-aware model failover across `openai`, `google`, `openrouter`, OpenAI-compatible `api`, `omp`, and `agy`.
 
 ---
 
@@ -34,51 +32,53 @@ flowchart LR
 Requires Linux, Python 3.11+, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-# 1. Install standalone from PyPI (zero extra deps):
+# 1. Install standalone from PyPI (zero dependencies):
 uv tool install skill-drawer
 
-#    Or with local MiniLM semantic ranking + saved-sync knowledge graph (recommended):
-uv tool install 'skill-drawer[semantic]' --with saved-sync
+# 2. Import your existing SKILL.md folders (staged for review, then approve):
+skill-drawer import ~/.claude/skills --apply
+skill-drawer review --inspect REVISION
+skill-drawer review --approve REVISION --reason 'Verified procedure and scope'
 
-#    Or from local checkouts (editable for development):
-uv tool install --editable '.[semantic]' --with-editable ../saved-sync
-
-# 2. Connect your coding agent(s) in one command:
+# 3. Connect your coding agent(s) in one command:
 skill-drawer integrate install --adopt
 skill-drawer integrate status
+
+# 4. Resolve or audit skills anytime:
+skill-drawer resolve --no-mark-used -- 'audit API latency'
+skill-drawer audit
 ```
 
-### Import or test skills
-
-```sh
-skill-drawer import ./skills                 # preview placement and conflicts
-skill-drawer import ./skills --apply         # stage guides; note each revision ID
-skill-drawer review --inspect REVISION       # inspect local paths, diff, and neighbors
-skill-drawer review --approve REVISION --reason 'Verified procedure, scope and supporting files'
-
-skill-drawer resolve --no-mark-used -- research-engine
-printf '%s' 'Plan a literature review on forecast instability' | skill-drawer preflight --format json
-```
-
-### Quick Command Reference
+### Core Commands
 
 | Command | What it does |
 | --- | --- |
-| `skill-drawer integrate install --adopt` | Install/sync router, rules, and preflight hooks across detected harnesses + T3 AGY profiles |
-| `skill-drawer integrate status` | Check detected harnesses, AGY/T3 roots, drift, and conflicts |
-| `skill-drawer resolve -- '<task>'` | Single-call bounded graph walk + hydrated guide output |
-| `skill-drawer preflight --format json` | Read prompt from stdin and preview automatic retrieval output |
-| `skill-drawer drawers` / `find QUERY` | Inspect domain drawers or search active guides |
-| `skill-drawer import DIR [--apply]` | Classify and stage existing skill folders for review |
-| `skill-drawer from-script FILE ...` | Compile a reviewed GitHub checkout/script into a staged guide |
-| `skill-drawer from-report POST_ID ...` | Turn curated `saved-sync` skill admissions into a staged guide |
-| `skill-drawer review [--run]` | Inspect review queue, approve staged revisions, or run semantic neighborhood checks |
-| `skill-drawer maintain [--apply]` | Detect drift/overlap/bloat, rebuild graph, and auto-resync managed harness integrations |
+| `skill-drawer import DIR [--apply]` | Classify and stage existing `SKILL.md` folders into domain drawers |
+| `skill-drawer integrate install --adopt` | Install/sync router, rules, and preflight hooks across detected harnesses |
+| `skill-drawer resolve -- '<task>'` | Single-call bounded graph walk + token-budgeted guide hydration |
+| `skill-drawer audit` | Score skills on token budget, triggers, boundaries, boilerplate, and drawer caps |
+| `skill-drawer preflight --format json` | Preview what automatic turn-start retrieval injects for a prompt |
+| `skill-drawer drawers` / `find QUERY` | Browse domain drawers or search active guides |
+| `skill-drawer from-script FILE ...` | Compile a reviewed repo README/script into a staged guide |
+| `skill-drawer review [--run]` | Inspect/approve staged revisions or run optional semantic neighborhood checks |
+| `skill-drawer maintain [--apply]` | Detect drift/overlap/bloat, rebuild graph, and re-sync managed harness configs |
 
-The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides live under `skill-drawer/`; staged bundles, approval receipts, and retained sources live under `skill-proposals/`, `skill-approvals/`, and `skill-sources/`. Pass `--state DIR` before any subcommand to use an isolated directory. Never commit state.
+### State Directory
 
-**Optional `saved-sync` integration:** installing with `--with saved-sync` enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate CLI. No media or account access is needed for local skills.
+New standalone installs store private state under `$XDG_STATE_HOME/skill-drawer` (`~/.local/state/skill-drawer`). If an existing `~/.local/state/ig-sync` state directory is already present, `skill-drawer` automatically preserves and uses it. Pass `--state DIR` before any subcommand to use a custom directory. Never commit state.
 
+Active guides live under `skill-drawer/`; staged bundles, approval receipts, and retained sources live under `skill-proposals/`, `skill-approvals/`, and `skill-sources/`.
+
+---
+
+## Optional Integrations (`saved-sync` & Local MiniLM)
+
+`skill-drawer` works completely standalone. To add optional local MiniLM semantic ranking and/or integrate with [saved-sync](https://github.com/omid511/ig-sync) (for curated Instagram Reels and YouTube knowledge graph lookups and report-to-skill synthesis):
+
+```sh
+uv tool install 'skill-drawer[semantic]' --with saved-sync
+"$(uv tool dir)/skill-drawer/bin/python" -m skill_drawer.encoder
+```
 ---
 
 ## Connect an Agent
@@ -152,12 +152,12 @@ Give each child specific triggers (e.g., `trigger:button animate|animation|trans
 ## Verify & Develop
 
 ```sh
-python -I -m unittest discover -s . -p 'test_*.py'   # standalone unit tests
-python -m unittest cortex_integration                 # with optional saved-sync installed
-bun test ./test_skill_preflight_context.ts            # OMP preflight extension tests
-python -m eval_skill_editorial --run                  # isolated editorial benchmark
-python -m eval_skill_preflight --split research       # preflight precision check
-python -m eval_skill_navigation --manifest retrieval_scenarios.json --retrieval-only
+python -I -m unittest discover -s tests -t . -p 'test_*.py'   # standalone unit tests
+python -m unittest discover -s tests -t . -p 'cortex_*.py'    # with optional saved-sync installed
+bun test ./tests/test_skill_preflight_context.ts              # OMP preflight extension tests
+python -m evals.eval_skill_editorial --run                    # isolated editorial benchmark
+python -m evals.eval_skill_preflight --split research         # preflight precision check
+python -m evals.eval_skill_navigation --manifest evals/retrieval_scenarios.json --retrieval-only
 ```
 
 `--retrieval-only` restricts evaluation sessions to local guide reads and read-only drawer/graph queries (`--arm none` for baseline, `--arm oracle` for upper bound; never install `integrations/retrieval-only.ts` as a live hook).

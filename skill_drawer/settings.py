@@ -33,6 +33,16 @@ def path() -> Path:
     return root / 'skill-drawer' / 'config.toml'
 
 
+def default_state_dir() -> Path:
+    """Use ~/.local/state/skill-drawer for new standalone installs; preserve existing ig-sync state if present."""
+    state_home = os.environ.get('XDG_STATE_HOME')
+    base = Path(state_home) if state_home and Path(state_home).is_absolute() else Path.home() / '.local' / 'state'
+    legacy = base / 'ig-sync'
+    if legacy.exists():
+        return legacy
+    return base / 'skill-drawer'
+
+
 def _text(value):
     return isinstance(value, str) and (not value or value.isprintable())
 

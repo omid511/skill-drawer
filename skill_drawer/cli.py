@@ -47,7 +47,9 @@ def locked_state(path: Path, *, read_only: bool):
 
 
 def _state() -> Path:
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ig-sync"
+    from .settings import default_state_dir
+
+    return default_state_dir()
 
 
 def _source_id(value: str) -> str:
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         epilog="Search existing knowledge with saved-sync graph find QUERY.",
     )
     parser.add_argument("--state", type=Path, default=_state(), metavar="DIR",
-                        help="private shared state (default: $XDG_STATE_HOME/ig-sync or ~/.local/state/ig-sync)")
+                        help="private state directory (default: $XDG_STATE_HOME/skill-drawer, or ig-sync if already present)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     sk_drawers = commands.add_parser("drawers", help="browse Tier 0 drawers or open one domain/subcategory index")
