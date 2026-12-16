@@ -135,8 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     sk_import.add_argument("dirs", nargs="+", type=Path, metavar="SKILL_DIR")
     sk_import.add_argument("--apply", action="store_true", help="stage classified bundles for explicit review")
 
-    sk_audit = commands.add_parser("audit", help="score skills on token budget, triggers, boundaries, boilerplate, and drawer caps")
+    sk_audit = commands.add_parser("audit", help="score skills on token budget, triggers, boundaries, links, boilerplate, and drawer caps")
     sk_audit.add_argument("dirs", nargs="*", type=Path, metavar="SKILL_DIR")
+    sk_audit.add_argument("--harnesses", action="store_true", help="also audit detected harness skill directories (AGY, OMP, Claude, Codex, generic)")
 
     sk_overlaps = commands.add_parser("overlaps", help="detect overlapping/duplicate skills and prefix-family sprawl")
     sk_overlaps.add_argument("dirs", nargs="*", type=Path, metavar="SKILL_DIR")
@@ -314,7 +315,19 @@ def main(argv: list[str] | None = None) -> int:
             elif cmd == "import":
                 report = import_skills(state, args.dirs, apply=args.apply)
             elif cmd == "audit":
-                roots = args.dirs or [drawer_root(state)]
+                roots = list(args.dirs) if args.dirs else [drawer_root(state)]
+                if args.harnesses:
+                    from .integrations import _agy_roots, _roots as _harness_roots
+
+                    home = Path.home().resolve()
+                    candidates = [*(r / "skills" for r in _harness_roots().values()), *(r / "skills" for r in _agy_roots(home))]
+                    seen = {r.expanduser().resolve() for r in roots if r.expanduser().exists()}
+                    for cand in candidates:
+                        if cand.exists():
+                            real = cand.resolve()
+                            if real not in seen:
+                                seen.add(real)
+                                roots.append(cand)
                 report = audit_skills(roots)
             elif cmd == "overlaps":
                 roots = args.dirs or [drawer_root(state)]

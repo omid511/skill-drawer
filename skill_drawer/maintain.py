@@ -487,6 +487,18 @@ def run_maintenance(
         post_pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
 
         # Build prioritized review queue for remaining structural issues
+        for item in post_pathologies.get("broken_links", []):
+            counts = ", ".join(
+                f"{len(item[k])} {k.replace('_', ' ')}"
+                for k in ("escaping", "missing", "dangling_symlinks")
+                if item.get(k)
+            )
+            pending_queue.append({
+                "priority": "high",
+                "kind": "broken_links",
+                "summary": f"`{item['slug']}` has broken bundle links ({counts}).",
+                "command": "skill-drawer audit",
+            })
         for item in post_pathologies["superseded"]:
             pending_queue.append({
                 "priority": "high",

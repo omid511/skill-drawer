@@ -35,6 +35,8 @@ from .drawer import (
     discover_skills,
     drawer_root,
     estimate_tokens,
+    find_broken_links,
+    load_skill_file,
 )
 
 RELATIONS = frozenset({
@@ -928,6 +930,27 @@ class SkillGraph:
                 s = by_slug[row["slug"]]
                 hubs.append({"slug": s["slug"], "degree": row["degree"], "tokens": s["tokens"], "health_score": s["health_score"]})
 
+        # 8. Broken / escaping relative links or dangling symlinks inside active bundles
+        broken_links = []
+        for r in active:
+            skill_path = Path(r["path"])
+            if not skill_path.is_file():
+                continue
+            try:
+                rec = load_skill_file(skill_path, inferred_domain=r["domain"], inferred_subcategory=r["subcategory"])
+                broken = find_broken_links(rec)
+            except OSError:
+                continue
+            if any(broken.values()):
+                broken_links.append({
+                    "slug": r["slug"],
+                    "domain": r["domain"],
+                    "subcategory": r["subcategory"],
+                    "path": r["path"],
+                    **broken,
+                })
+        broken_links.sort(key=lambda x: x["slug"])
+
         return {
             "superseded": superseded,
             "bloated": bloated,
@@ -937,6 +960,7 @@ class SkillGraph:
             "overflows": overflows,
             "stale_unused": stale,
             "hub_skills": hubs,
+            "broken_links": broken_links,
         }
 
     def record_maintenance(

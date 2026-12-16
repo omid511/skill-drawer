@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import evidence, intake, staging
 from .cortex_queue import _check_target
-from .drawer import _jaccard, _terms, discover_skills, drawer_root
+from .drawer import _jaccard, _terms, discover_skills, drawer_root, find_broken_links
 from .graph import SkillGraph
 from .neighborhood import Neighborhood, _atomic_write, _positive, _prose_blocks
 
@@ -128,10 +128,14 @@ def inspect(state: Path, revision: str) -> dict:
         risks.append('some active neighbors have stale evidence')
     if any(row[2] == 'conflicts_with' for row in context['relationships']):
         risks.append('declared conflict with an active guide')
+    broken = find_broken_links(rec)
+    if any(broken.values()):
+        parts = [f"{k}={len(v)}" for k, v in broken.items() if v]
+        risks.append(f"contains broken or escaping relative links ({', '.join(parts)})")
     receipt = _private(state / 'skill-approvals') / (revision + '.inspection.json')
     _atomic_write(receipt, staging._json(context))
     return dict(**context, inspection=str(receipt), ticket=str(directory / 'ticket.json'), skill=str(rec.path),
-                files=comparison, risks=risks, guide_diff=list(unified_diff(
+                broken_links=broken, files=comparison, risks=risks, guide_diff=list(unified_diff(
                     base.raw.splitlines() if base else [], rec.raw.splitlines(),
                     fromfile=str(base.path) if base else '/dev/null', tofile=str(rec.path), lineterm='')))
 
