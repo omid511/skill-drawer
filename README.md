@@ -1,51 +1,93 @@
-# Skill Drawer
+# skill-drawer
 
-Keep a large local collection of agent procedures outside the model's permanent context. One small router handles explicit lookups. Optional turn-start hooks attach a relevant guide, or two for separate tasks or an explicitly requested specialization. Long procedures stay in files until the agent reads the relevant branch.
+[![PyPI](https://img.shields.io/pypi/v/skill-drawer.svg)](https://pypi.org/project/skill-drawer/)
+[![CI](https://github.com/omid511/skill-drawer/actions/workflows/ci.yml/badge.svg)](https://github.com/omid511/skill-drawer/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/pypi/pyversions/skill-drawer.svg)](https://pypi.org/project/skill-drawer/)
+[![Dependencies: zero required](https://img.shields.io/badge/deps-zero%20required-brightgreen.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## Install
+Local, bounded skill discovery and progressive disclosure for coding agents. Keep hundreds of reusable procedures outside permanent prompt context: one tiny Tier-0 router handles explicit lookups, optional turn-start hooks attach only relevant guides within a strict token budget, and long branches stay on disk until needed.
 
-Python 3.11+ on Linux with [uv](https://docs.astral.sh/uv/).
+> **Optional companion:** [saved-sync](https://github.com/omid511/ig-sync) (`uv tool install 'saved-sync[instagram]'`) feeds curated Instagram Reels and YouTube knowledge into the same local state. `skill-drawer` works completely standalone with zero required dependencies.
+
+```mermaid
+flowchart LR
+    A[User Prompt] --> B[Preflight Hook / Router]
+    B --> C[SQLite Skill Graph + Optional MiniLM]
+    C --> D[Token-Bounded Hydrated Guide]
+    D --> E[Conditional Branches & References on Demand]
+    F[Scripts / Folders / saved-sync Reports] --> G[Staged Intake & Human Approval]
+    G --> C
+```
+
+### Key Properties
+- **Zero-dependency core:** Pure Python 3.11+ stdlib (`sqlite3`) for catalog indexing, graph traversal, routing, preflight hooks, and harness management.
+- **Bounded progressive disclosure:** Strict token budgets (`--budget 1800`), 1-hop typed skill graph (`depends_on`, `extends`, `supersedes`, `conflicts_with`), and conditional `<!-- when: ... -->` blocks keep prompt overhead tiny.
+- **One-command harness sync:** Installs and tracks local copies of the router, navigation rules, and preflight hooks across **OMP**, **Antigravity + all T3 Code profiles**, **Claude Code**, **Codex**, and **`.agents`** without symlinks into `~/.local/state/`.
+- **Staged human-in-the-loop intake:** New imports, script-derived guides, and report syntheses stage into `skill-proposals/` with diffs, risk hints, and neighbor overlap checks before explicit approval.
+- **Optional semantic neighborhood review:** Local MiniLM ranking (`[semantic]`) + quota-aware model failover across `omp`, `agy`, `openai`, `google`, `openrouter`, and OpenAI-compatible `api` endpoints.
+
+---
+
+## Quickstart & Install
+
+Requires Linux, Python 3.11+, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-# Standalone from PyPI (skills + router + harness integrations, zero extra deps):
+# 1. Install standalone from PyPI (zero extra deps):
 uv tool install skill-drawer
 
-# Combined with saved-sync + optional local MiniLM semantic ranking (recommended):
+#    Or with local MiniLM semantic ranking + saved-sync knowledge graph (recommended):
 uv tool install 'skill-drawer[semantic]' --with saved-sync
 
-# Or from local checkouts (editable for development):
+#    Or from local checkouts (editable for development):
 uv tool install --editable '.[semantic]' --with-editable ../saved-sync
+
+# 2. Connect your coding agent(s) in one command:
+skill-drawer integrate install --adopt
+skill-drawer integrate status
 ```
 
-Then connect your coding agent(s) in one command:
-
-```sh
-skill-drawer integrate install --adopt       # sync router, rules, and hooks across OMP, AGY + T3 profiles, Claude, Codex, generic
-skill-drawer integrate status                # check drift/conflicts anytime
-```
-
-Optional: import bundled or existing skill folders (staged for explicit review before activation):
+### Import or test skills
 
 ```sh
 skill-drawer import ./skills                 # preview placement and conflicts
-skill-drawer import ./skills --apply         # stage the bundled guides; note their revision IDs
-skill-drawer review --inspect REVISION       # read the recorded paths and comparisons
+skill-drawer import ./skills --apply         # stage guides; note each revision ID
+skill-drawer review --inspect REVISION       # inspect local paths, diff, and neighbors
 skill-drawer review --approve REVISION --reason 'Verified procedure, scope and supporting files'
+
 skill-drawer resolve --no-mark-used -- research-engine
 printf '%s' 'Plan a literature review on forecast instability' | skill-drawer preflight --format json
 ```
 
-The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides remain under `skill-drawer/`; pending bundles, approval receipts and retained sources use `skill-proposals/`, `skill-approvals/` and `skill-sources/` under the parent. Specify `--state DIR` before the command to use another parent. Never commit state. The standalone command replaces `saved-sync skill`.
+### Quick Command Reference
 
-**Optional `saved-sync` integration:** installing with `--with saved-sync` (or `--with-editable ../saved-sync`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
+| Command | What it does |
+| --- | --- |
+| `skill-drawer integrate install --adopt` | Install/sync router, rules, and preflight hooks across detected harnesses + T3 AGY profiles |
+| `skill-drawer integrate status` | Check detected harnesses, AGY/T3 roots, drift, and conflicts |
+| `skill-drawer resolve -- '<task>'` | Single-call bounded graph walk + hydrated guide output |
+| `skill-drawer preflight --format json` | Read prompt from stdin and preview automatic retrieval output |
+| `skill-drawer drawers` / `find QUERY` | Inspect domain drawers or search active guides |
+| `skill-drawer import DIR [--apply]` | Classify and stage existing skill folders for review |
+| `skill-drawer from-script FILE ...` | Compile a reviewed GitHub checkout/script into a staged guide |
+| `skill-drawer from-report POST_ID ...` | Turn curated `saved-sync` skill admissions into a staged guide |
+| `skill-drawer review [--run]` | Inspect review queue, approve staged revisions, or run semantic neighborhood checks |
+| `skill-drawer maintain [--apply]` | Detect drift/overlap/bloat, rebuild graph, and auto-resync managed harness integrations |
 
-## Connect an agent
+The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides live under `skill-drawer/`; staged bundles, approval receipts, and retained sources live under `skill-proposals/`, `skill-approvals/`, and `skill-sources/`. Pass `--state DIR` before any subcommand to use an isolated directory. Never commit state.
 
-Run `skill-drawer integrate install --adopt` (or `skill-drawer export-router --install-harnesses`) to install and track managed files across detected harnesses (`omp`, `agy`, `claude`, `codex`, `generic`) without symlinks into `~/.local/state/`:
+**Optional `saved-sync` integration:** installing with `--with saved-sync` enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate CLI. No media or account access is needed for local skills.
+
+---
+
+## Connect an Agent
+
+Run `skill-drawer integrate install --adopt` (or `skill-drawer export-router --install-harnesses`) to install and SHA-256-track managed files across detected harnesses (`omp`, `agy`, `claude`, `codex`, `generic`) without symlinks into `~/.local/state/`:
 
 - **Antigravity + T3 Code:** writes local copies of `skills/skill-drawer/`, `rules/skill-drawer-navigation.md`, and the `skill-drawer-preflight` entry in `hooks.json` across `~/.gemini/config` **and** every T3 profile under `~/.t3/userdata/providers/antigravity/*/config`, preserving unrelated hook entries. With `--adopt`, legacy `saved-sync skill preflight` hooks and symlinks pointing into `~/.local/state/...` (which Antigravity's read boundary blocks) are safely migrated to local copies.
 - **OMP:** installs `skills/skill-drawer/`, `rules/skill-drawer-navigation.md`, and `extensions/skill-drawer-preflight.ts` (`--format omp-hook`). Bare continuations reuse the current note without another lookup; a new request starts clean.
-- **Streamlined updates:** `skill-drawer integrate status` checks for drift or newly added T3 profiles, `skill-drawer integrate uninstall` cleanly removes owned files/hook entries, and `skill-drawer maintain --apply` automatically re-syncs managed integrations whenever a ledger exists.
+- **Streamlined updates:** `skill-drawer integrate status` checks for drift or newly added T3 profiles, `skill-drawer integrate uninstall` cleanly removes owned files/hook entries, and `skill-drawer maintain --apply` automatically re-syncs managed integrations for the configured state directory.
 
 If configuring Antigravity manually, merge this entry into `hooks.json` (use the absolute executable path):
 
@@ -53,70 +95,69 @@ If configuring Antigravity manually, merge this entry into `hooks.json` (use the
 {"skill-drawer-preflight":{"PreInvocation":[{"type":"command","command":"skill-drawer preflight --format agy-hook","timeout":2}]}}
 ```
 
-Restart the harness after hook changes. The hooks read prompts locally and never execute bundled scripts. Import only folders you intend to review; bundle symlinks are not copied. No sources means manual discovery. `invocation: user` or `disable-model-invocation: true` requires exact manual lookup. Use `tags: ["trigger:literature review", "trigger:research gap"]` for broad skills to require a coherent group of terms. Names must be unique; a subcategory holds five skills and a domain six subcategories. Import skips existing entries. After editing managed files use `skill-drawer drawers --rebuild` and `skill-drawer graph build`.
+Restart the harness after hook changes. Hooks read prompts locally and never execute bundled scripts. `invocation: user` or `disable-model-invocation: true` requires exact manual lookup. Use `tags: ["trigger:literature review", "trigger:research gap"]` for broad skills to require a coherent group of terms. Names must be unique; a subcategory holds five skills and a domain six subcategories. After editing managed files directly, run `skill-drawer drawers --rebuild` and `skill-drawer graph build`.
 
-## Create and maintain guides
+---
 
-- For a reviewed GitHub checkout, select its relevant README, scripts or notes: `skill-drawer from-script README.md tools/check.py --name audit-exports --use-when 'checking exported row counts' --not-for 'modifying production records'`. No scripts run. Check the cited lines; static cues are excerpts, not a complete analysis. The bundle retains original files. Use `import` for an existing skill folder.
-- For Instagram and YouTube, review findings in Cortex first. Use `skill-drawer from-report POST_ID ... --name SLUG --use-when 'specific task'`. Only current skill admissions qualify. Project-only results stay references. Repeated instructions share one step; citations, review decisions and gaps stay in `references/sources.md`. Required long steps link to their exact text.
-- Extend a managed guide with `skill-drawer synthesize SLUG POST_ID ...`. Save the output's `review` object as JSON. Compare source evidence, gaps and local rules; matches are lexical hints, not proof. For each finding set a `reason` and `action`: `add` uses the exact instruction (shorter `text` may remove a leading courtesy, not rewrite the rule), `covered` identifies an equivalent existing step, `hold` keeps disputed material in maintenance, `reference` records a project only. Preview with `--review FILE`, then append `--apply` after checking additions and token count. Bundle or admission changes invalidate a review. Authored content and triggers stay intact. The original bundle is archived and `references/synthesis.md` retains the evidence and decisions. Reconcile changed or held sources manually.
-- `--refine` returns proposed prose for review rather than replacing source instructions. `--force` allows staging a replacement; the active copy is unchanged until approval, when the old bundle is archived. Include all contributing sources and reconcile local edits first.
-- Preview `skill-drawer maintain --watch-dir DIR`. It records a digest and queues changed approvals, missing evidence and upstream edits, including reference changes. `--apply` remembers the directory, archives superseded guides and compresses eligible material. `--apply --import-new` stages new bundles and lists their inspection commands; it never replaces current guides or accepts upstream changes on sight. `--consolidate-sprawl` requires matching procedures without protected links or assets.
+## Create and Maintain Guides
 
-### Staged intake and manual approval
+- **From scripts / repositories:** select relevant README, scripts, or notes:
+  ```sh
+  skill-drawer from-script README.md tools/check.py --name audit-exports \
+    --use-when 'checking exported row counts' --not-for 'modifying production records'
+  ```
+  No scripts run; static cues are excerpts, and the bundle retains original files. Use `import` for an existing skill folder.
+- **From Instagram / YouTube (`saved-sync`):** review findings in `saved-sync` first, then run `skill-drawer from-report POST_ID ... --name SLUG --use-when 'specific task'`. Only current `--for-skill` admissions qualify; citations, decisions, and gaps stay in `references/sources.md`.
+- **Synthesize into an existing guide:** `skill-drawer synthesize SLUG POST_ID ...` outputs a `review` object for side-by-side comparison. For each finding set `reason` and `action` (`add`, `covered`, `hold`, or `reference`), preview with `--review FILE`, then append `--apply`. Original bundles are archived and `references/synthesis.md` preserves provenance.
+- **Refine or replace:** `--refine` returns proposed prose for review rather than replacing source instructions. `--force` stages a replacement while keeping the active copy unchanged until approval.
+- **Periodic maintenance:** preview `skill-drawer maintain --watch-dir DIR`, or run `--apply` to remember watch dirs, archive superseded guides, compress eligible material, and sync managed harness files. Add `--import-new` to stage newly arrived bundles and `--consolidate-sprawl` to merge unlinked same-prefix duplicates with matching procedures.
 
-Existing active guides remain installed. If you previously scripted `import --apply`, `from-script`, or `from-report` and expected immediate activation, read the returned revision and add separate inspection and human approval steps. Staged bundles are not searchable or available to preflight.
+### Staged Intake and Manual Approval
 
-`review --inspect REVISION` lists exact local paths, the guide diff, supporting file changes, nearby active guides and risk hints. Read the actual files and check both trigger matches and near misses. Inspection writes a private receipt but does not approve or send anything to a reviewer. `review --approve REVISION --reason TEXT` requires a current receipt, a nonblank rationale, and unchanged inputs, target and relevant neighbors. Changes to the comparison require reinspection; changed inputs or target require discarding and restaging. If publication stops while rebuilding indexes or retiring the queue entry, retry the same approval with the same reason.
+Staged bundles live in `skill-proposals/` and are not searchable or visible to preflight until approved:
 
-Script proposals and imports containing scripts are marked `manual`: inspect them offline, then explicitly approve or discard them. Non-media manual approval needs neither Cortex nor a model reviewer. The assisted queue marks unsafe candidates, such as stages with stale inputs or declared conflicts, `blocked` before sending them for review. Reviewers should return `hold` for incomplete, truncated or uncertain text rather than recommend publication. A current blocked, held, adverse or failed decision for the same revision cannot be bypassed with manual approval. Resolve the issue or withdraw the revision with `review --discard REVISION`. Withdrawal never removes an active guide, and a new stage requires fresh inspection.
+1. `skill-drawer review --inspect REVISION` — lists exact local paths, guide diff, supporting file changes, nearby active guides, and risk hints, writing a private inspection receipt.
+2. `skill-drawer review --approve REVISION --reason TEXT` — publishes only if the receipt is current and inputs, target, and relevant neighbors are unchanged.
+3. `skill-drawer review --discard REVISION` — withdraws an unpublished stage without affecting active guides.
 
-### Incremental semantic review
+Script proposals and imports containing scripts are marked `manual` (offline inspection required). Unsafe candidates (stale inputs, declared conflicts) are marked `blocked`; blocked, held, adverse, or failed reviews cannot be bypassed.
 
-With Cortex installed, plain `skill-drawer review` shows current jobs without calling a model provider; it may run the local encoder. `skill-drawer review --run` checks up to three pending neighborhoods by default and saves advisory JSON beside the reported queue index under `skill-drawer/reviews/`. First pass baselines existing healthy guides. Later passes consider new or changed bundles, approved findings, evidence drift, registered upstream arrivals, conflicts, overlap and compression candidates. Unchanged completed reviews are reused.
+### Incremental Semantic Review
 
-For optional local semantic comparisons, install the encoder dependencies and Cortex together, then provision the encoder assets explicitly:
+With `saved-sync` installed, plain `skill-drawer review` inspects pending jobs locally (no model calls). `skill-drawer review --run` checks up to three pending neighborhoods by default (up to `--limit 8`) and writes advisory JSON proposals under `skill-drawer/reviews/`.
+
+For optional local MiniLM semantic ranking, provision the encoder assets once:
 
 ```sh
-uv tool install --editable '.[semantic]' --with-editable ../saved-sync
+uv tool install 'skill-drawer[semantic]' --with saved-sync
 "$(uv tool dir)/skill-drawer/bin/python" -m skill_drawer.encoder
 ```
 
-Local MiniLM ranking keeps nearby semantic matches and meaningful lexical matches, with at most 16 ranked candidates plus any additional explicit relationships. Without encoder assets, only lexical matches and explicit relationships are available, so wording variants may be missed. If nothing qualifies, there is no alphabetical fallback. Ranking does not call a provider or establish equivalence.
+- **Multi-backend support (no harness required):** `--model-backend` accepts `auto`, `omp`, `agy`, `openai`, `google`, `openrouter`, or `api` (any OpenAI-compatible endpoint via `OPENAI_BASE_URL` / `CORTEX_API_BASE_URL`). In `auto` mode, review tries `omp` → `agy` (cycling T3 profiles) → any configured direct API key (`OPENAI_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, or `CORTEX_API_BASE_URL`).
+- **Scheduled review:** `skill-drawer schedule --review --install` sets up a systemd user watcher and weekly timer (use `--remove` to stop). The schedule saves proposals only — it never publishes or prunes automatically.
+- **Publishing proposals:** inspect the saved proposal JSON and target guide, then run `skill-drawer review --publish FILENAME` (basename only) to apply unchanged `create`, `extend`, or `keep` proposals.
 
-`skill-drawer schedule --review` previews a separate user service. Add `--install` to watch Cortex's reviewed database, Drawer's catalog and staged arrivals and reconcile weekly; use `--remove` to stop it. Reinstall an old review schedule to update the watched paths. Run `skill-drawer review --run` once at setup. The schedule does not publish or prune. Manual runs accept `--model-backend auto|omp|agy|openai|google|openrouter|api` (no agent harness required when an API key like `OPENAI_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, or `OPENAI_BASE_URL` is configured) and `--limit 1` through `8` jobs. Budget checks occur between launches (40k tokens and $0.50 estimated cost per pass). Failed jobs remain pending with a one-hour cooldown.
+### Conditional Specialists
 
-Assisted review in `auto` mode tries OMP first, falls back to sandboxed Antigravity (`agy`, cycling across T3 profiles), and then fails over to any configured direct API key (`openai`, `google`, `openrouter`, or OpenAI-compatible `api`). Inspect content before enabling: when routing is needed, it can send short descriptions of the shortlisted guides. The editor sees approved findings, gaps and excerpts for the subject and at most two selected neighbors. Each installed guide can include up to two explicitly linked Markdown excerpts under `references/` (2,400 bytes combined). Scripts, raw media and source, project and synthesis ledgers are excluded. A paraphrased duplicate requires a full quoted instruction and a fresh equivalence comparison without the editor's verdict. These checks are fallible, not independent human approval.
-
-For consolidation, compare the proposed entry points in `preserve_routes`. For subdivision, inspect `branches` and `retain_in_parent`: ranges count lines from the guide body, excluding frontmatter. Preserve shared rules and verify both intended prompts and near misses before manually changing a hierarchy.
-
-Read the proposal and inspect the underlying guide before authorizing assisted publication. `skill-drawer review --publish FILENAME` accepts the current listed basename, not a path. Unchanged `create` and `extend` decisions for report findings and `keep` for a staged guide can publish. Verify the source and trigger, especially claims of equivalent meaning. Conflicts, compression, reorganization, merges and splits require manual judgment. Ordinary preflight and resolution never run the reviewer.
-
-### Conditional specialists
-
-“Build a landing page” loads design guidance, not an experiment or a component catalog. “Build a landing page with scroll transitions” can load both design and motion. To offer a specialist without loading it by default, add a condition to the parent's frontmatter:
+Keep general guides lean by linking optional specialists via frontmatter branches:
 
 ```yaml
 branches: ["button-design: CTA styling or interaction states"]
 ```
 
-Give the child its own specific triggers. In `trigger:button animate|animation|transition`, require `button` and one of the alternatives. Up to four optional pointers appear with an exact read-only lookup; missing, unsourced and user-only targets are omitted. Links are directional and refreshed on graph build. Existing installations keep their own copies on import: review and merge changed triggers in managed guides before rebuilding. For private landing-page experiment guides use explicit cues such as `trigger:ab test landing` or `trigger:landing experiment`, not the page name alone.
+Give each child specific triggers (e.g., `trigger:button animate|animation|transition`). Up to four optional pointers appear on lookup; missing, unsourced, and user-only targets are omitted. Wrap optional example blocks between `<!-- when: scroll gallery -->` and `<!-- end -->` so automatic preflight only loads them when relevant while manual `resolve` returns the whole guide.
 
-For optional examples only, wrap a block between `<!-- when: scroll gallery -->` and `<!-- end -->` on their own lines. Automatic loading shows this block when either term matches. Leave requirements and checks outside blocks. Manual resolution returns the whole guide. A separate request to find a saved item does not replace a procedure. With a compatible Cortex index, explicit saved-item lookups can also return a single unambiguous two-term match when stronger matches are absent.
+---
 
-## Verify
+## Verify & Develop
 
 ```sh
-python -m unittest
-python -m unittest cortex_integration           # with optional Cortex installed
-python -m eval_skill_editorial --run           # Cortex + metered OMP; isolated fixtures, no downstream tasks
-bun test ./test_skill_preflight_context.ts      # installed OMP extension
-python -m eval_skill_preflight --split research # after approving the bundled research guide
-python -m eval_skill_preflight --split all      # requires the original curated local collection
+python -I -m unittest discover -s . -p 'test_*.py'   # standalone unit tests
+python -m unittest cortex_integration                 # with optional saved-sync installed
+bun test ./test_skill_preflight_context.ts            # OMP preflight extension tests
+python -m eval_skill_editorial --run                  # isolated editorial benchmark
+python -m eval_skill_preflight --split research       # preflight precision check
 python -m eval_skill_navigation --manifest retrieval_scenarios.json --retrieval-only
-python -m eval_skill_navigation --manifest hierarchy_holdout.json --retrieval-only
 ```
 
-`--retrieval-only` restricts fresh sessions to local guide reads and literal read-only drawer/graph queries, then requires `READY` rather than an answer. Don't install `integrations/retrieval-only.ts` as a normal hook. Use `--arm none` for native reads without the drawer or `--arm oracle` to inject the expected eligible guides and saved items, not the references. Run the oracle with the optional Cortex environment for saved items. `summary.end_to_end` keeps invalid sessions in the denominator. A clean case requires all expected guides, branch references and specified knowledge, without unexpected guides. This measures delivery, not task performance.
-
-The navigation evaluator launches real OMP sessions with Sol 6.2 medium and consumes quota. It reports derived evidence, not raw messages. The research cases use the bundled guide; other scenarios assume matching local guides. `--no-preflight` tests manual discovery, not injection. Missing skills, interrupted sessions and missing answer signals are not successes. Regex checks are evidence of specific answer content, not a general quality assessment.
+`--retrieval-only` restricts evaluation sessions to local guide reads and read-only drawer/graph queries (`--arm none` for baseline, `--arm oracle` for upper bound; never install `integrations/retrieval-only.ts` as a live hook).
