@@ -10,12 +10,12 @@ Python 3.11+ on Linux with [uv](https://docs.astral.sh/uv/).
 # Standalone (skills + router + harness integrations, zero extra deps):
 uv tool install 'skill-drawer @ git+https://github.com/omid511/skill-drawer.git'
 
-# Combined with yt-cortex + optional local MiniLM semantic ranking (recommended):
+# Combined with ig-sync + optional local MiniLM semantic ranking (recommended):
 uv tool install 'skill-drawer[semantic] @ git+https://github.com/omid511/skill-drawer.git' \
-  --with 'yt-cortex @ git+https://github.com/omid511/ig-sync.git'
+  --with 'ig-sync @ git+https://github.com/omid511/ig-sync.git'
 
-# Or from a local checkout (editable for development):
-uv tool install --editable '.[semantic]' --with-editable ../yt-cortex
+# Or from local checkouts (editable for development):
+uv tool install --editable '.[semantic]' --with-editable ../ig-sync
 ```
 
 Then connect your coding agent(s) in one command:
@@ -38,7 +38,7 @@ printf '%s' 'Plan a literature review on forecast instability' | skill-drawer pr
 
 The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides remain under `skill-drawer/`; pending bundles, approval receipts and retained sources use `skill-proposals/`, `skill-approvals/` and `skill-sources/` under the parent. Specify `--state DIR` before the command to use another parent. Never commit state. The standalone command replaces `saved-sync skill`.
 
-**Optional Cortex integration:** installing with `--with 'yt-cortex @ git+https://github.com/omid511/ig-sync.git'` (or `--with-editable ../yt-cortex`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate Cortex CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
+**Optional `ig-sync` integration:** installing with `--with 'ig-sync @ git+https://github.com/omid511/ig-sync.git'` (or `--with-editable ../ig-sync`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate `ig-sync` CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
 
 ## Connect an agent
 
@@ -79,7 +79,7 @@ With Cortex installed, plain `skill-drawer review` shows current jobs without ca
 For optional local semantic comparisons, install the encoder dependencies and Cortex together, then provision the encoder assets explicitly:
 
 ```sh
-uv tool install --editable '.[semantic]' --with-editable ../yt-cortex
+uv tool install --editable '.[semantic]' --with-editable ../ig-sync
 "$(uv tool dir)/skill-drawer/bin/python" -m skill_drawer.encoder
 ```
 

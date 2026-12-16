@@ -32,10 +32,10 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
-      - name: Install skill-drawer with optional yt-cortex
+      - name: Install skill-drawer with optional ig-sync
         run: |
           uv venv --python 3.12
-          uv pip install -e . "yt-cortex @ git+https://github.com/omid511/ig-sync.git"
+          uv pip install -e . "ig-sync @ git+https://github.com/omid511/ig-sync.git"
 
       - name: Run full unit + Cortex integration suites
         run: |
