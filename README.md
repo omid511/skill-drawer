@@ -7,12 +7,11 @@ Keep a large local collection of agent procedures outside the model's permanent 
 Python 3.11+ on Linux with [uv](https://docs.astral.sh/uv/).
 
 ```sh
-# Standalone (skills + router + harness integrations, zero extra deps):
-uv tool install 'skill-drawer @ git+https://github.com/omid511/skill-drawer.git'
+# Standalone from PyPI (skills + router + harness integrations, zero extra deps):
+uv tool install skill-drawer
 
 # Combined with saved-sync + optional local MiniLM semantic ranking (recommended):
-uv tool install 'skill-drawer[semantic] @ git+https://github.com/omid511/skill-drawer.git' \
-  --with 'saved-sync @ git+https://github.com/omid511/ig-sync.git'
+uv tool install 'skill-drawer[semantic]' --with saved-sync
 
 # Or from local checkouts (editable for development):
 uv tool install --editable '.[semantic]' --with-editable ../saved-sync
@@ -38,7 +37,7 @@ printf '%s' 'Plan a literature review on forecast instability' | skill-drawer pr
 
 The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides remain under `skill-drawer/`; pending bundles, approval receipts and retained sources use `skill-proposals/`, `skill-approvals/` and `skill-sources/` under the parent. Specify `--state DIR` before the command to use another parent. Never commit state. The standalone command replaces `saved-sync skill`.
 
-**Optional `saved-sync` integration:** installing with `--with 'saved-sync @ git+https://github.com/omid511/ig-sync.git'` (or `--with-editable ../saved-sync`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
+**Optional `saved-sync` integration:** installing with `--with saved-sync` (or `--with-editable ../saved-sync`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
 
 ## Connect an agent
 
