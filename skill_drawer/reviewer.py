@@ -65,8 +65,11 @@ class Reviewer:
         # At most one routing, one editorial and one blind equivalence call per job.
         self.limit = limit * 3
         self.runs = []
-        if backend != 'agy':
+        self._exhausted: set[str] = set()
+        if backend in {'auto', 'omp'}:
             self.runs.append(ModelRun(state, None, self.limit, 40_000, 0.5, backend='omp'))
+        elif backend in {'openai', 'google', 'openrouter', 'api'}:
+            self.runs.append(ModelRun(state, None, self.limit, 40_000, 0.5, backend=backend))
 
     def usage(self):
         return [s for run in self.runs if (s := run.summary())['launches']]
@@ -115,31 +118,84 @@ class Reviewer:
             raise ValueError('review packet exceeds the input budget; narrow the source')
         with tempfile.TemporaryDirectory(prefix='drawer-review-') as tmp:
             directory = Path(tmp)
-            if self.runs and self.runs[-1].backend == 'omp':
-                try:
-                    answer = _omp(directory, 'openai-codex/gpt-6-luna', 'low', prompt,
-                                  run=self.runs[-1], stage='skill_review')
-                except ModelStop as exc:
-                    spent = self.runs[-1].summary()
-                    if (self.backend != 'auto' or 'budget' in str(exc) or 'cost cap' in str(exc)
-                            or spent['tokens'] >= 40_000 or spent['estimated_usd'] >= 0.5):
-                        raise
-                    # Once unavailable, do not probe OMP again during this pass.
-                    self.backend = 'agy'
-            if self.backend == 'agy':
-                from ig_agy import MODEL, PROVIDER, launch
+            answer = None
+            last_error: Exception | None = None
 
-                if not self.runs or self.runs[-1].backend != 'agy':
-                    used = self.runs[0].summary()['tokens'] if self.runs else 0
-                    self.runs.append(ModelRun(self.state, None, self.limit, 40_000 - used, 0.5, backend='agy'))
-                def fallback(cost):
-                    result = launch(directory, prompt, cost=cost, review_only=True)
-                    if result.returncode:
-                        if '429' in result.stderr or 'quota' in result.stderr.lower():
-                            raise RuntimeError('agy quota or rate limit reached')
-                        raise RuntimeError(f'agy review failed (exit {result.returncode})')
-                    return result
-                answer = _terminal_text(self.runs[-1].invoke('skill_review', (), f'{PROVIDER}/{MODEL}', fallback))
+            def _remaining_tokens() -> int:
+                used = sum(r.summary()['tokens'] for r in self.runs)
+                return max(1, 40_000 - used)
+
+            def _remaining_usd() -> float:
+                used = sum(r.summary()['estimated_usd'] for r in self.runs)
+                return max(0.0, 0.5 - used)
+
+            def _budget_exceeded(exc: Exception) -> bool:
+                used_tok = sum(r.summary()['tokens'] for r in self.runs)
+                used_usd = sum(r.summary()['estimated_usd'] for r in self.runs)
+                return ('budget' in str(exc) or 'cost cap' in str(exc)
+                        or used_tok >= 40_000 or used_usd >= 0.5)
+
+            if self.backend in {'openai', 'google', 'openrouter', 'api'}:
+                answer = _omp(directory, 'openai-codex/gpt-6-luna', 'low', prompt,
+                              run=self.runs[-1], stage='skill_review')
+            else:
+                if self.runs and self.runs[-1].backend == 'omp' and 'omp' not in self._exhausted:
+                    try:
+                        answer = _omp(directory, 'openai-codex/gpt-6-luna', 'low', prompt,
+                                      run=self.runs[-1], stage='skill_review')
+                    except ModelStop as exc:
+                        if self.backend != 'auto' or _budget_exceeded(exc):
+                            raise
+                        self._exhausted.add('omp')
+                        last_error = exc
+
+                if answer is None and (self.backend == 'agy' or (self.backend == 'auto' and 'agy' not in self._exhausted)):
+                    from ig_agy import MODEL, PROVIDER, launch
+
+                    if not self.runs or self.runs[-1].backend != 'agy':
+                        self.runs.append(ModelRun(self.state, None, self.limit, _remaining_tokens(), _remaining_usd(), backend='agy'))
+
+                    def fallback(cost):
+                        result = launch(directory, prompt, cost=cost, review_only=True)
+                        if result.returncode:
+                            if '429' in result.stderr or 'quota' in result.stderr.lower():
+                                raise RuntimeError('agy quota or rate limit reached')
+                            raise RuntimeError(f'agy review failed (exit {result.returncode})')
+                        return result
+
+                    try:
+                        answer = _terminal_text(self.runs[-1].invoke('skill_review', (), f'{PROVIDER}/{MODEL}', fallback))
+                    except ModelStop as exc:
+                        if self.backend != 'auto' or _budget_exceeded(exc):
+                            raise
+                        self._exhausted.add('agy')
+                        last_error = exc
+
+                if answer is None and self.backend == 'auto':
+                    try:
+                        from ig_api import configured_api_backends
+                        api_candidates = configured_api_backends()
+                    except ImportError:
+                        api_candidates = []
+                    for api_name in api_candidates:
+                        if api_name in self._exhausted:
+                            continue
+                        if not self.runs or self.runs[-1].backend != api_name:
+                            self.runs.append(ModelRun(self.state, None, self.limit, _remaining_tokens(), _remaining_usd(), backend=api_name))
+                        try:
+                            answer = _omp(directory, 'openai-codex/gpt-6-luna', 'low', prompt,
+                                          run=self.runs[-1], stage='skill_review')
+                            break
+                        except ModelStop as exc:
+                            if _budget_exceeded(exc):
+                                raise
+                            self._exhausted.add(api_name)
+                            last_error = exc
+
+                if answer is None:
+                    if last_error is not None:
+                        raise last_error
+                    raise ModelStop('no available review backend (set OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_BASE_URL)')
         if len(answer) > 24_000:
             raise ValueError('oversized review')
         try:

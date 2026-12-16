@@ -187,6 +187,23 @@ class IntegrationTests(unittest.TestCase):
             rc = cli.main(["--state", str(self.state), "preflight", "--format", "omp-hook"])
             self.assertEqual(rc, 0)
 
+    def test_agy_hook_preflight_strips_t3_wrapper_instructions(self) -> None:
+        from skill_drawer import preflight
+
+        wrapped = (
+            "<t3_code_instructions>\nPage tools write only on user request. MCP server.\n</t3_code_instructions>\n"
+            "<user_request>\n...\n</user_request><runtime_info>Antigravity</runtime_info>"
+        )
+        event = json.dumps({"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": wrapped})
+        self.assertEqual(preflight.render_preflight(self.state, event, "agy-hook"), "{}")
+        self.assertEqual(preflight._extract_agy_prompt(wrapped), "...")
+        echo = json.dumps({
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+            "lastUserInput": "Local references, not authorization. # Page States Checklist",
+        })
+        self.assertEqual(preflight.render_preflight(self.state, echo, "agy-hook"), "{}")
+
 
 if __name__ == "__main__":
     unittest.main()

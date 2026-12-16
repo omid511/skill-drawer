@@ -56,7 +56,7 @@ def _validate(values):
             case 'max_skills':
                 valid = type(value) is int and 1 <= value <= 8
             case 'review_backend':
-                valid = value in ('auto', 'omp', 'agy')
+                valid = value in ('auto', 'omp', 'agy', 'openai', 'google', 'openrouter', 'api')
             case 'review_model':
                 valid = _text(value) and (not value or (value.strip() == value and not value.startswith('-')))
             case 'review_usd':

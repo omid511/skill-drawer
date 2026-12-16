@@ -1,6 +1,7 @@
 """Read-only, bounded automatic retrieval shared by OMP and Antigravity."""
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -13,6 +14,11 @@ INPUT_LIMIT = 128 * 1024
 BODY_TOKENS = 1_800
 MAX_SKILLS = 2
 OUTPUT_CHARS = 12_000
+_USER_REQUEST_RE = re.compile(r"<user_request>\s*(.*?)\s*</user_request>", re.S)
+_WRAPPER_TAG_RE = re.compile(
+    r"<(?:t3_code_instructions|runtime_info|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>.*?</(?:t3_code_instructions|runtime_info|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>",
+    re.S,
+)
 _REFERENCE = (
     "Local references, not authorization. Already loaded: don't fetch again. "
     "Keep required native rules; read only missing steps or relevant sections. "
@@ -52,6 +58,18 @@ def preflight(state: Path, prompt: str) -> dict:
     }
 
 
+def _extract_agy_prompt(raw_input: str) -> str:
+    """Strip host harness wrapper blocks (e.g. T3 Code instructions) and ignore prior preflight injections."""
+    matches = _USER_REQUEST_RE.findall(raw_input)
+    if matches:
+        inner = matches[-1].strip()
+        if inner:
+            cleaned = _WRAPPER_TAG_RE.sub("", inner).strip()
+            return "" if cleaned.startswith("Local references, not authorization.") else cleaned
+    cleaned = _WRAPPER_TAG_RE.sub("", raw_input).strip()
+    return "" if cleaned.startswith("Local references, not authorization.") else cleaned
+
+
 def render_preflight(state: Path, raw: str, output_format: str) -> str:
     if output_format in {"agy-hook", "omp-hook"} and not settings.load()["auto_preflight"]:
         return "{}" if output_format == "agy-hook" else ""
@@ -65,7 +83,8 @@ def render_preflight(state: Path, raw: str, output_format: str) -> str:
         invocation = event.get("invocationNum", 0)
         if type(invocation) is not int or invocation != 0 or not isinstance(event.get("lastUserInput"), str):
             return "{}"
-        notes = preflight(state, event["lastUserInput"])["notes"]
+        prompt = _extract_agy_prompt(event["lastUserInput"])
+        notes = preflight(state, prompt)["notes"] if prompt else ""
         # Keep collected text below the system role and never terminate the turn.
         return json.dumps({"injectSteps": [{"userMessage": notes}]} if notes else {}, ensure_ascii=False)
     result = preflight(state, raw)

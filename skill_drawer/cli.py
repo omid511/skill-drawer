@@ -234,8 +234,9 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--discard", metavar="REVISION", help="withdraw an unpublished staged revision")
     review_cmd.add_argument("--reason", help="required human rationale for --approve")
     review_cmd.add_argument("--limit", type=int, default=3, choices=range(1, 9), help="maximum jobs per pass")
-    review_cmd.add_argument("--model-backend", choices=("auto", "omp", "agy"), default="auto",
-                            help="auto uses OMP first and agy if unavailable")
+    review_cmd.add_argument("--model-backend",
+                            choices=("auto", "omp", "agy", "openai", "google", "openrouter", "api"), default="auto",
+                            help="auto (omp -> agy -> configured API keys), omp, agy, openai, google, openrouter, or api")
 
     sk_sched = commands.add_parser("schedule", help="preview, install, or remove a periodic systemd user timer for skill-drawer maintain")
     sk_sched.add_argument("--calendar", default="Sun *-*-* 03:30:00", help="systemd OnCalendar schedule (default: weekly Sunday 03:30)")
@@ -246,8 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     sk_sched_act.add_argument("--remove", action="store_true", help="disable and remove the user timer")
 
     for sk_model_cmd in (sk_from_script, sk_from_report, sk_opt):
-        sk_model_cmd.add_argument("--model-backend", choices=("auto", "omp", "agy", "openai"), default="auto",
-                                  help="auto (OMP with agy gemini-4-neon/low fallback), omp, agy, or openai (default: auto)")
+        sk_model_cmd.add_argument("--model-backend",
+                                  choices=("auto", "omp", "agy", "openai", "google", "openrouter", "api"), default="auto",
+                                  help="auto (omp -> agy -> configured API keys), omp, agy, openai, google, openrouter, or api (default: auto)")
         sk_model_cmd.add_argument("--usage-run", help="reuse one budget and usage ledger across CLI invocations")
         sk_model_cmd.add_argument("--max-launches", type=int, default=8, help="model launches per run (default: 8)")
         sk_model_cmd.add_argument("--max-tokens", type=int, default=80_000, help="metered tokens per run (default: 80000)")

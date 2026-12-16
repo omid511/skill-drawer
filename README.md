@@ -4,23 +4,41 @@ Keep a large local collection of agent procedures outside the model's permanent 
 
 ## Install
 
-Python 3.11+ on Linux. From this checkout:
+Python 3.11+ on Linux with [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv tool install --editable .
+# Standalone (skills + router + harness integrations, zero extra deps):
+uv tool install 'skill-drawer @ git+https://github.com/omid511/skill-drawer.git'
+
+# Combined with yt-cortex + optional local MiniLM semantic ranking (recommended):
+uv tool install 'skill-drawer[semantic] @ git+https://github.com/omid511/skill-drawer.git' \
+  --with 'yt-cortex @ git+https://github.com/omid511/ig-sync.git'
+
+# Or from a local checkout (editable for development):
+uv tool install --editable '.[semantic]' --with-editable ../yt-cortex
+```
+
+Then connect your coding agent(s) in one command:
+
+```sh
+skill-drawer integrate install --adopt       # sync router, rules, and hooks across OMP, AGY + T3 profiles, Claude, Codex, generic
+skill-drawer integrate status                # check drift/conflicts anytime
+```
+
+Optional: import bundled or existing skill folders (staged for explicit review before activation):
+
+```sh
 skill-drawer import ./skills                 # preview placement and conflicts
 skill-drawer import ./skills --apply         # stage the bundled guides; note their revision IDs
-skill-drawer review --inspect REVISION      # read the recorded paths and comparisons
+skill-drawer review --inspect REVISION       # read the recorded paths and comparisons
 skill-drawer review --approve REVISION --reason 'Verified procedure, scope and supporting files'
-skill-drawer integrate install --adopt       # sync router, rules, and hooks across detected harnesses + T3 AGY profiles
-skill-drawer integrate status                # check drift/conflicts across OMP, AGY/T3 profiles, Claude, Codex, generic
 skill-drawer resolve --no-mark-used -- research-engine
 printf '%s' 'Plan a literature review on forecast instability' | skill-drawer preflight --format json
 ```
 
 The default parent state is `$XDG_STATE_HOME/ig-sync` (normally `~/.local/state/ig-sync`), preserving existing installations. Active guides remain under `skill-drawer/`; pending bundles, approval receipts and retained sources use `skill-proposals/`, `skill-approvals/` and `skill-sources/` under the parent. Specify `--state DIR` before the command to use another parent. Never commit state. The standalone command replaces `saved-sync skill`.
 
-**Optional Cortex integration:** install with `uv tool install --editable . --with-editable ../yt-cortex` instead for the reviewed knowledge index, admission-checked `from-report`, maintenance inbox and optional model-backed `--refine`. `saved-sync graph find` is the separate Cortex CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
+**Optional Cortex integration:** installing with `--with 'yt-cortex @ git+https://github.com/omid511/ig-sync.git'` (or `--with-editable ../yt-cortex`) enables the reviewed knowledge index, admission-checked `from-report`, maintenance inbox, and model-backed `review --run` / `--refine`. `saved-sync graph find` is the separate Cortex CLI. No media or account access is needed for local skills. Model refinement sends content to the selected backend; review inputs first.
 
 ## Connect an agent
 
@@ -67,9 +85,9 @@ uv tool install --editable '.[semantic]' --with-editable ../yt-cortex
 
 Local MiniLM ranking keeps nearby semantic matches and meaningful lexical matches, with at most 16 ranked candidates plus any additional explicit relationships. Without encoder assets, only lexical matches and explicit relationships are available, so wording variants may be missed. If nothing qualifies, there is no alphabetical fallback. Ranking does not call a provider or establish equivalence.
 
-`skill-drawer schedule --review` previews a separate user service. Add `--install` to watch Cortex's reviewed database, Drawer's catalog and staged arrivals and reconcile weekly; use `--remove` to stop it. Reinstall an old review schedule to update the watched paths. Run `skill-drawer review --run` once at setup. The schedule does not publish or prune. Manual runs accept `--model-backend omp` or `agy` and `--limit 1` through `8` jobs. Budget checks occur between launches (40k tokens and $0.50 estimated OMP cost per pass; Antigravity uses account quota). Failed jobs remain pending with a one-hour cooldown.
+`skill-drawer schedule --review` previews a separate user service. Add `--install` to watch Cortex's reviewed database, Drawer's catalog and staged arrivals and reconcile weekly; use `--remove` to stop it. Reinstall an old review schedule to update the watched paths. Run `skill-drawer review --run` once at setup. The schedule does not publish or prune. Manual runs accept `--model-backend auto|omp|agy|openai|google|openrouter|api` (no agent harness required when an API key like `OPENAI_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, or `OPENAI_BASE_URL` is configured) and `--limit 1` through `8` jobs. Budget checks occur between launches (40k tokens and $0.50 estimated cost per pass). Failed jobs remain pending with a one-hour cooldown.
 
-Assisted review uses OMP first and sandboxed Antigravity plan mode on provider failure. Inspect content before enabling: when routing is needed, it can send short descriptions of the shortlisted guides. The editor sees approved findings, gaps and excerpts for the subject and at most two selected neighbors. Each installed guide can include up to two explicitly linked Markdown excerpts under `references/` (2,400 bytes combined). Scripts, raw media and source, project and synthesis ledgers are excluded. A paraphrased duplicate requires a full quoted instruction and a fresh equivalence comparison without the editor's verdict. These checks are fallible, not independent human approval.
+Assisted review in `auto` mode tries OMP first, falls back to sandboxed Antigravity (`agy`, cycling across T3 profiles), and then fails over to any configured direct API key (`openai`, `google`, `openrouter`, or OpenAI-compatible `api`). Inspect content before enabling: when routing is needed, it can send short descriptions of the shortlisted guides. The editor sees approved findings, gaps and excerpts for the subject and at most two selected neighbors. Each installed guide can include up to two explicitly linked Markdown excerpts under `references/` (2,400 bytes combined). Scripts, raw media and source, project and synthesis ledgers are excluded. A paraphrased duplicate requires a full quoted instruction and a fresh equivalence comparison without the editor's verdict. These checks are fallible, not independent human approval.
 
 For consolidation, compare the proposed entry points in `preserve_routes`. For subdivision, inspect `branches` and `retain_in_parent`: ranges count lines from the guide body, excluding frontmatter. Preserve shared rules and verify both intended prompts and near misses before manually changing a hierarchy.
 
