@@ -264,12 +264,12 @@ uv tool install 'skill-drawer[semantic]' --with saved-sync
 Keep general guides lean by linking optional specialists via frontmatter branches:
 
 ```yaml
-branches: ["button-design: CTA styling or interaction states"]
+branches: ["cta-styles: CTA styling or interaction states"]
 ```
 
 Give each child specific triggers (e.g., `trigger:button animate|animation|transition`). Up to four optional pointers appear on lookup; missing, unsourced, and user-only targets are omitted. Wrap optional example blocks between `<!-- when: scroll gallery -->` and `<!-- end -->` so automatic preflight only loads them when relevant while manual `resolve` returns the whole guide.
 
-For short handoffs, put `handoffs: ["button-design: soften|adjust hover|pressed", "page-plan: outline sections"]` on the workflow guide (`page-plan` here). Each entry names that guide or a direct `branches` target, followed by required word groups (`|` means alternatives). Pair an action with an object or constraint, using at least two distinct terms. Scoped matching tries the requested output before supporting inputs. An input can complete a match, not initiate one. Mark examples explicitly or leave them out. Within each pass direct specialist triggers take precedence over shorthand; the most specific handoff wins otherwise. Ties and a project title alone select nothing. Source, invocation, exclusion and budget checks still apply.
+For short handoffs, put `handoffs: ["cta-styles: soften|adjust hover|pressed", "page-plan: outline sections"]` on the workflow guide (`page-plan` here). Each entry names that guide or a direct `branches` target, followed by required word groups (`|` means alternatives). Pair an action with an object or constraint, using at least two distinct terms. Scoped matching tries the requested output before supporting inputs. An input can complete a match, not initiate one. Mark examples explicitly or leave them out. Within each pass direct specialist triggers take precedence over shorthand; the most specific handoff wins otherwise. Ties and a project title alone select nothing. Source, invocation, exclusion and budget checks still apply.
 
 Give each worker one deliverable. For example, “We have three samples. Seal them.” can use the samples as inputs. An inventory followed by a count question, a list of forbidden actions, or an undecided choice is not an instruction to perform one of those actions. Keep background separate rather than relying on English phrasing to mark every boundary.
 
@@ -291,12 +291,15 @@ Run `python -m evals.eval_skill_preflight --split demo-handoffs` for the demo ca
 
 ## Verify & Develop
 
+Keep personal libraries and evaluation logs outside the checkout. The sample manifests use fictional data. Build a disposable catalog for the preflight checks; live navigation runs require matching guides in the agent's own environment.
+
 ```sh
 python -I -m unittest discover -s tests -t . -p 'test_*.py'   # standalone unit tests
 python -m unittest discover -s tests -t . -p 'cortex_*.py'    # with optional saved-sync installed
 bun test ./tests/test_skill_preflight_context.ts              # OMP preflight extension tests
 python -m evals.eval_skill_editorial --run                    # isolated editorial benchmark
-python -m evals.eval_skill_preflight --split research         # preflight precision check
+python -m evals.synthetic_catalog ./state
+python -m evals.eval_skill_preflight --state ./state --split all
 python -m evals.eval_skill_navigation --manifest evals/retrieval_scenarios.json --retrieval-only
 ```
 

@@ -1,0 +1,131 @@
+{
+  "north-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot north"
+    ],
+    "answer": [
+      "Bay 1"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot north in the saved directory for shift 1?",
+      "Which bay is listed for Depot north in the saved directory for shift 2?"
+    ]
+  },
+  "south-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot south"
+    ],
+    "answer": [
+      "Bay 2"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot south in the saved directory for shift 1?"
+    ]
+  },
+  "coastal-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot coastal"
+    ],
+    "answer": [
+      "Bay 3"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot coastal in the saved directory for shift 1?"
+    ]
+  },
+  "lakeside-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot lakeside"
+    ],
+    "answer": [
+      "Bay 4"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot lakeside in the saved directory for shift 1?"
+    ]
+  },
+  "airport-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot airport"
+    ],
+    "answer": [
+      "Bay 5"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot airport in the saved directory for shift 1?"
+    ]
+  },
+  "rural-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot rural"
+    ],
+    "answer": [
+      "Bay 6"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot rural in the saved directory for shift 1?"
+    ]
+  },
+  "downtown-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot downtown"
+    ],
+    "answer": [
+      "Bay 7"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot downtown in the saved directory for shift 1?"
+    ]
+  },
+  "east-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot east"
+    ],
+    "answer": [
+      "Bay 8"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot east in the saved directory for shift 1?"
+    ]
+  },
+  "west-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot west"
+    ],
+    "answer": [
+      "Bay 9"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot west in the saved directory for shift 1?"
+    ]
+  },
+  "hill-control": {
+    "required": {},
+    "optional": [],
+    "knowledge": [],
+    "answer": [],
+    "prompts": [
+      "Can you help me with this?",
+      "Convert four hours into minutes.",
+      "Spell the word warehouse."
+    ]
+  }
+}

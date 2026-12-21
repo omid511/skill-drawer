@@ -36,6 +36,9 @@ jobs:
       - name: Build sdist and wheel
         run: uv build
 
+      - name: Verify repository and distribution contents
+        run: python3 tests/check_dist.py
+
       - name: Check distribution metadata
         run: uvx twine check dist/*
 

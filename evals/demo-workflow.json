@@ -1,0 +1,52 @@
+{
+  "workflow": "parcel-plan",
+  "stages": {
+    "plan": {
+      "skill": "parcel-plan",
+      "explicit": "Plan dispatch for the evening vans.",
+      "short": "Schedule pickups.",
+      "paraphrase": "Schedule the Monday pickups."
+    },
+    "weigh": {
+      "skill": "parcel-weigh",
+      "explicit": "Weigh the parcel on the bench.",
+      "short": "Measure mass.",
+      "paraphrase": "Measure its mass in grams."
+    },
+    "label": {
+      "skill": "parcel-label",
+      "explicit": "Print a label for the return.",
+      "short": "Mark the carton.",
+      "paraphrase": "Mark this carton for return."
+    },
+    "sort": {
+      "skill": "parcel-sort",
+      "explicit": "Sort shipments for the next truck.",
+      "short": "Allocate lanes.",
+      "paraphrase": "Allocate the outbound lanes."
+    },
+    "seal": {
+      "skill": "parcel-seal",
+      "explicit": "Seal the package for collection.",
+      "short": "Tape the edges.",
+      "paraphrase": "Tape both edges securely."
+    },
+    "track": {
+      "skill": "parcel-track",
+      "explicit": "Track delivery to the warehouse.",
+      "short": "Locate the shipment.",
+      "paraphrase": "Locate our missing shipment."
+    },
+    "audit": {
+      "skill": "parcel-audit",
+      "explicit": "Audit the manifest for discrepancies.",
+      "short": "Reconcile totals.",
+      "paraphrase": "Reconcile the depot totals."
+    }
+  },
+  "controls": {
+    "negative": "Do not print a label. What is seven plus nine?",
+    "unrelated": "What is the capital of Portugal?",
+    "ambiguous": "Can you help me with this?"
+  }
+}

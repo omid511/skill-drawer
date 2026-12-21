@@ -1,0 +1,111 @@
+{
+  "north-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot north, load 1: Plan dispatch for the evening vans."
+    ]
+  },
+  "south-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot south, load 1: Weigh the parcel on the bench."
+    ]
+  },
+  "coastal-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot coastal, load 1: Print a label for the return."
+    ]
+  },
+  "lakeside-sort": {
+    "required": {
+      "primary": [
+        "parcel-sort"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot lakeside, load 1: Sort shipments for the next truck."
+    ]
+  },
+  "airport-seal": {
+    "required": {
+      "primary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot airport, load 1: Seal the package for collection."
+    ]
+  },
+  "rural-track": {
+    "required": {
+      "primary": [
+        "parcel-track"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot rural, load 1: Track delivery to the warehouse."
+    ]
+  },
+  "downtown-audit": {
+    "required": {
+      "primary": [
+        "parcel-audit"
+      ],
+      "secondary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot downtown, load 1: Audit the manifest for discrepancies. Plan dispatch for the evening vans."
+    ]
+  },
+  "east-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot east, load 1: Plan dispatch for the evening vans."
+    ]
+  },
+  "west-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot west, load 1: Weigh the parcel on the bench."
+    ]
+  },
+  "hill-control": {
+    "required": {},
+    "optional": [],
+    "prompts": [
+      "Can you help me with this?"
+    ]
+  }
+}

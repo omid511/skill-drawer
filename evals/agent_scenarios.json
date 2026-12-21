@@ -1,0 +1,68 @@
+{
+  "north-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-plan/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "prompts": [
+      "Depot north, load 1: Plan dispatch for the evening vans. Use the check reference and tell me what to record."
+    ]
+  },
+  "south-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-weigh/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "prompts": [
+      "Depot south, load 1: Weigh the parcel on the bench. Use the check reference and tell me what to record."
+    ]
+  },
+  "coastal-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot coastal, load 1: Print a label for the return."
+    ]
+  },
+  "lakeside-sort": {
+    "required": {
+      "primary": [
+        "parcel-sort"
+      ],
+      "secondary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot lakeside, load 1: Sort shipments for the next truck. Seal the package for collection."
+    ]
+  },
+  "airport-control": {
+    "required": {},
+    "optional": [],
+    "prompts": [
+      "Spell the word warehouse."
+    ]
+  }
+}

@@ -39,8 +39,23 @@ skdr = "skill_drawer.cli:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/skill_drawer/*.py",
+    "/integrations/agy-rule.md",
+    "/integrations/omp-rule.md",
+    "/integrations/retrieval-only.ts",
+    "/integrations/skill-drawer-preflight.ts",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
 [tool.hatch.build.targets.wheel]
-packages = ["skill_drawer"]
+include = ["/skill_drawer/*.py"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"integrations" = "skill_drawer/integrations"
+"integrations/agy-rule.md" = "skill_drawer/integrations/agy-rule.md"
+"integrations/omp-rule.md" = "skill_drawer/integrations/omp-rule.md"
+"integrations/retrieval-only.ts" = "skill_drawer/integrations/retrieval-only.ts"
+"integrations/skill-drawer-preflight.ts" = "skill_drawer/integrations/skill-drawer-preflight.ts"

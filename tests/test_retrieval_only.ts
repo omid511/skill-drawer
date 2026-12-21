@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { allowed } from "../integrations/retrieval-only";
 
 test("only guide reads and literal read-only lookups are allowed", () => {
-	for (const path of ["skill://impeccable", "skill://research-engine/references/design.md:1-10"]) {
+	for (const path of ["skill://parcel-label", "skill://parcel-audit/references/design.md:1-10"]) {
 		expect(allowed("read", { path }, false)).toBe(true);
 	}
 	for (const path of ["https://example.org", "skill://foo/../secret", "skill://foo/scripts/test.py", "project.py"]) {

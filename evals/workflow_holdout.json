@@ -1,0 +1,75 @@
+{
+  "workflow": "parcel-plan",
+  "cases": [
+    {
+      "id": "warehouse-0",
+      "prompt": "Arrange the van collection timetable",
+      "skill": "parcel-plan"
+    },
+    {
+      "id": "warehouse-1",
+      "prompt": "Get the boxed weight in kilograms",
+      "skill": "parcel-weigh"
+    },
+    {
+      "id": "warehouse-2",
+      "prompt": "Put a destination sticker on the box",
+      "skill": "parcel-label"
+    },
+    {
+      "id": "warehouse-3",
+      "prompt": "Route the consignments by district",
+      "skill": "parcel-sort"
+    },
+    {
+      "id": "warehouse-4",
+      "prompt": "Close the box with packing tape",
+      "skill": "parcel-seal"
+    },
+    {
+      "id": "warehouse-5",
+      "prompt": "Where did this consignment last turn up",
+      "skill": "parcel-track"
+    },
+    {
+      "id": "warehouse-6",
+      "prompt": "Check the loading list against the truck contents",
+      "skill": "parcel-audit"
+    },
+    {
+      "id": "warehouse-7",
+      "prompt": "Set the driver collection times",
+      "skill": "parcel-plan"
+    },
+    {
+      "id": "warehouse-8",
+      "prompt": "Determine how heavy this box is",
+      "skill": "parcel-weigh"
+    },
+    {
+      "id": "warehouse-9",
+      "prompt": "Generate the address sticker",
+      "skill": "parcel-label"
+    },
+    {
+      "id": "warehouse-10",
+      "prompt": "Divide the loads between bays",
+      "skill": "parcel-sort"
+    },
+    {
+      "id": "warehouse-11",
+      "prompt": "Secure the lid for transport",
+      "skill": "parcel-seal"
+    },
+    {
+      "id": "warehouse-12",
+      "prompt": "Find the most recent checkpoint",
+      "skill": "parcel-track"
+    },
+    {
+      "id": "warehouse-13",
+      "prompt": "Check for repeated IDs on the truck list",
+      "skill": "parcel-audit"
+    }
+  ]
+}

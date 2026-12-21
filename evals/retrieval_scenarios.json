@@ -1,0 +1,276 @@
+{
+  "north-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot north, load 1: Plan dispatch for the evening vans."
+    ]
+  },
+  "south-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot south, load 1: Weigh the parcel on the bench."
+    ]
+  },
+  "coastal-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot coastal, load 1: Print a label for the return."
+    ]
+  },
+  "lakeside-sort": {
+    "required": {
+      "primary": [
+        "parcel-sort"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot lakeside, load 1: Sort shipments for the next truck."
+    ]
+  },
+  "airport-seal": {
+    "required": {
+      "primary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-seal/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot airport, load 1: Seal the package for collection. Use the check reference and tell me what to record."
+    ]
+  },
+  "rural-track": {
+    "required": {
+      "primary": [
+        "parcel-track"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-track/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot rural, load 1: Track delivery to the warehouse. Use the check reference and tell me what to record."
+    ]
+  },
+  "downtown-audit": {
+    "required": {
+      "primary": [
+        "parcel-audit"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-audit/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot downtown, load 1: Audit the manifest for discrepancies. Use the check reference and tell me what to record."
+    ]
+  },
+  "east-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "references": [
+      "parcel-plan/references/check.md"
+    ],
+    "answer": [
+      "consignment ID"
+    ],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot east, load 1: Plan dispatch for the evening vans. Use the check reference and tell me what to record."
+    ]
+  },
+  "west-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ],
+      "secondary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot west, load 1: Weigh the parcel on the bench. Print a label for the return."
+    ]
+  },
+  "hill-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ],
+      "secondary": [
+        "parcel-sort"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot hill, load 1: Print a label for the return. Sort shipments for the next truck."
+    ]
+  },
+  "central-sort": {
+    "required": {
+      "primary": [
+        "parcel-sort"
+      ],
+      "secondary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot central, load 1: Sort shipments for the next truck. Seal the package for collection."
+    ]
+  },
+  "station-seal": {
+    "required": {
+      "primary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot station, load 1: Seal the package for collection."
+    ]
+  },
+  "port-track": {
+    "required": {
+      "primary": [
+        "parcel-track"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot port, load 1: Track delivery to the warehouse."
+    ]
+  },
+  "island-audit": {
+    "required": {
+      "primary": [
+        "parcel-audit"
+      ],
+      "secondary": [
+        "parcel-plan"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot island, load 1: Audit the manifest for discrepancies. Plan dispatch for the evening vans."
+    ]
+  },
+  "valley-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ],
+      "secondary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot valley, load 1: Plan dispatch for the evening vans. Weigh the parcel on the bench."
+    ]
+  },
+  "river-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ],
+      "secondary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot river, load 1: Weigh the parcel on the bench. Print a label for the return."
+    ]
+  },
+  "city-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Depot city, load 1: Print a label for the return."
+    ]
+  },
+  "factory-control": {
+    "required": {},
+    "optional": [],
+    "expected_knowledge": [],
+    "knowledge_allow": [],
+    "prompts": [
+      "Convert four hours into minutes.",
+      "Spell the word warehouse.",
+      "How many days are in June?"
+    ]
+  }
+}

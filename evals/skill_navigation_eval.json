@@ -1,0 +1,107 @@
+{
+  "north-plan": {
+    "required": {
+      "primary": [
+        "parcel-plan"
+      ],
+      "secondary": [
+        "parcel-weigh"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot north, load 1: Plan dispatch for the evening vans. Weigh the parcel on the bench.",
+      "Depot north, load 2: Plan dispatch for the evening vans. Weigh the parcel on the bench.",
+      "Depot north, load 3: Plan dispatch for the evening vans. Weigh the parcel on the bench."
+    ]
+  },
+  "south-weigh": {
+    "required": {
+      "primary": [
+        "parcel-weigh"
+      ],
+      "secondary": [
+        "parcel-label"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot south, load 1: Weigh the parcel on the bench. Print a label for the return.",
+      "Depot south, load 2: Weigh the parcel on the bench. Print a label for the return.",
+      "Depot south, load 3: Weigh the parcel on the bench. Print a label for the return."
+    ]
+  },
+  "coastal-label": {
+    "required": {
+      "primary": [
+        "parcel-label"
+      ],
+      "secondary": [
+        "parcel-sort"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot coastal, load 1: Print a label for the return. Sort shipments for the next truck.",
+      "Depot coastal, load 2: Print a label for the return. Sort shipments for the next truck.",
+      "Depot coastal, load 3: Print a label for the return. Sort shipments for the next truck."
+    ]
+  },
+  "lakeside-sort": {
+    "required": {
+      "primary": [
+        "parcel-sort"
+      ],
+      "secondary": [
+        "parcel-seal"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot lakeside, load 1: Sort shipments for the next truck. Seal the package for collection.",
+      "Depot lakeside, load 2: Sort shipments for the next truck. Seal the package for collection.",
+      "Depot lakeside, load 3: Sort shipments for the next truck. Seal the package for collection."
+    ]
+  },
+  "airport-seal": {
+    "required": {
+      "primary": [
+        "parcel-seal"
+      ],
+      "secondary": [
+        "parcel-track"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot airport, load 1: Seal the package for collection. Track delivery to the warehouse.",
+      "Depot airport, load 2: Seal the package for collection. Track delivery to the warehouse.",
+      "Depot airport, load 3: Seal the package for collection. Track delivery to the warehouse."
+    ]
+  },
+  "rural-track": {
+    "required": {
+      "primary": [
+        "parcel-track"
+      ],
+      "secondary": [
+        "parcel-audit"
+      ]
+    },
+    "optional": [],
+    "prompts": [
+      "Depot rural, load 1: Track delivery to the warehouse. Audit the manifest for discrepancies.",
+      "Depot rural, load 2: Track delivery to the warehouse. Audit the manifest for discrepancies.",
+      "Depot rural, load 3: Track delivery to the warehouse. Audit the manifest for discrepancies."
+    ]
+  },
+  "downtown-control": {
+    "required": {},
+    "optional": [],
+    "prompts": [
+      "Which is larger, 31 or 13?",
+      "Do not print a label. What is seven plus nine?",
+      "What is the capital of Portugal?"
+    ]
+  }
+}

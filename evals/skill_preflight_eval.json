@@ -1,0 +1,630 @@
+{
+  "hierarchy": [
+    {
+      "id": "hierarchy-1",
+      "prompt": "At the north depot, batch 101: Schedule the Monday pickups.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-2",
+      "prompt": "At the south depot, batch 102: Measure its mass in grams.",
+      "skill": "parcel-weigh",
+      "signal": "tare",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-3",
+      "prompt": "At the coastal depot, batch 103: Mark this carton for return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-4",
+      "prompt": "At the lakeside depot, batch 104: Allocate the outbound lanes.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-5",
+      "prompt": "At the airport depot, batch 105: Tape both edges securely.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-6",
+      "prompt": "At the rural depot, batch 106: Locate our missing shipment.",
+      "skill": "parcel-track",
+      "signal": "latest scan",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-7",
+      "prompt": "Audit the manifest for discrepancies. Weigh the parcel on the bench.",
+      "skills": [
+        "parcel-audit",
+        "parcel-weigh"
+      ]
+    },
+    {
+      "id": "hierarchy-8",
+      "prompt": "At the east depot, batch 108: Schedule the Monday pickups.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-9",
+      "prompt": "At the west depot, batch 109: What is the capital of Portugal?"
+    },
+    {
+      "id": "hierarchy-10",
+      "prompt": "At the hill depot, batch 110: Mark this carton for return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-11",
+      "prompt": "At the central depot, batch 111: Allocate the outbound lanes.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-12",
+      "prompt": "At the station depot, batch 112: Tape both edges securely.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-13",
+      "prompt": "At the port depot, batch 113: Locate our missing shipment.",
+      "skill": "parcel-track",
+      "signal": "latest scan",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-14",
+      "prompt": "At the island depot, batch 114: Reconcile the depot totals.",
+      "skill": "parcel-audit",
+      "signal": "duplicate",
+      "workflow": "parcel-plan"
+    },
+    {
+      "id": "hierarchy-15",
+      "prompt": "At the valley depot, batch 115: Do not print a label. What is seven plus nine?"
+    }
+  ],
+  "development": [
+    {
+      "id": "development-1",
+      "prompt": "At the north depot, batch 116: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "development-2",
+      "prompt": "At the south depot, batch 117: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "development-3",
+      "prompt": "At the coastal depot, batch 118: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "development-4",
+      "prompt": "At the lakeside depot, batch 119: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "development-5",
+      "prompt": "At the airport depot, batch 120: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "development-6",
+      "prompt": "At the rural depot, batch 121: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate"
+    },
+    {
+      "id": "development-7",
+      "prompt": "At the downtown depot, batch 122: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff"
+    },
+    {
+      "id": "development-8",
+      "prompt": "At the east depot, batch 123: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "development-9",
+      "prompt": "At the west depot, batch 124: Can you help me with this?"
+    },
+    {
+      "id": "development-10",
+      "prompt": "At the hill depot, batch 125: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "development-11",
+      "prompt": "At the central depot, batch 126: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "development-12",
+      "prompt": "At the station depot, batch 127: How many days are in June?"
+    }
+  ],
+  "holdout": [
+    {
+      "id": "holdout-1",
+      "prompt": "At the north depot, batch 128: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "holdout-2",
+      "prompt": "At the south depot, batch 129: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "holdout-3",
+      "prompt": "At the coastal depot, batch 130: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "holdout-4",
+      "prompt": "At the lakeside depot, batch 131: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "holdout-5",
+      "prompt": "At the airport depot, batch 132: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate"
+    },
+    {
+      "id": "holdout-6",
+      "prompt": "At the rural depot, batch 133: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff"
+    },
+    {
+      "id": "holdout-7",
+      "prompt": "At the downtown depot, batch 134: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "holdout-8",
+      "prompt": "At the east depot, batch 135: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "holdout-9",
+      "prompt": "At the west depot, batch 136: Convert four hours into minutes."
+    },
+    {
+      "id": "holdout-10",
+      "prompt": "At the hill depot, batch 137: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "holdout-11",
+      "prompt": "At the central depot, batch 138: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "holdout-12",
+      "prompt": "At the station depot, batch 139: Which is larger, 31 or 13?"
+    }
+  ],
+  "confirmation": [
+    {
+      "id": "confirmation-1",
+      "prompt": "At the north depot, batch 140: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "confirmation-2",
+      "prompt": "At the south depot, batch 141: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "confirmation-3",
+      "prompt": "At the coastal depot, batch 142: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "confirmation-4",
+      "prompt": "At the lakeside depot, batch 143: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate"
+    },
+    {
+      "id": "confirmation-5",
+      "prompt": "At the airport depot, batch 144: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff"
+    },
+    {
+      "id": "confirmation-6",
+      "prompt": "At the rural depot, batch 145: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "confirmation-7",
+      "prompt": "At the downtown depot, batch 146: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "confirmation-8",
+      "prompt": "At the east depot, batch 147: Convert four hours into minutes."
+    }
+  ],
+  "catalog": [
+    {
+      "id": "catalog-1",
+      "prompt": "At the north depot, batch 148: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "manual_skill": "parcel-seal"
+    },
+    {
+      "id": "catalog-2",
+      "prompt": "At the south depot, batch 149: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan",
+      "manual_skill": "parcel-track"
+    },
+    {
+      "id": "catalog-3",
+      "prompt": "At the coastal depot, batch 150: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate",
+      "manual_skill": "parcel-audit"
+    },
+    {
+      "id": "catalog-4",
+      "prompt": "At the lakeside depot, batch 151: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "manual_skill": "parcel-plan"
+    },
+    {
+      "id": "catalog-5",
+      "prompt": "At the airport depot, batch 152: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare",
+      "manual_skill": "parcel-weigh"
+    },
+    {
+      "id": "catalog-6",
+      "prompt": "At the rural depot, batch 153: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "manual_skill": "parcel-label"
+    },
+    {
+      "id": "catalog-7",
+      "prompt": "At the downtown depot, batch 154: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "manual_skill": "parcel-sort"
+    },
+    {
+      "id": "catalog-8",
+      "prompt": "At the east depot, batch 155: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "manual_skill": "parcel-seal"
+    },
+    {
+      "id": "catalog-9",
+      "prompt": "At the west depot, batch 156: How many days are in June?"
+    },
+    {
+      "id": "catalog-10",
+      "prompt": "At the hill depot, batch 157: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate",
+      "manual_skill": "parcel-audit"
+    },
+    {
+      "id": "catalog-11",
+      "prompt": "At the central depot, batch 158: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "manual_skill": "parcel-plan"
+    },
+    {
+      "id": "catalog-12",
+      "prompt": "At the station depot, batch 159: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare",
+      "manual_skill": "parcel-weigh"
+    },
+    {
+      "id": "catalog-13",
+      "prompt": "At the port depot, batch 160: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "manual_skill": "parcel-label"
+    },
+    {
+      "id": "catalog-14",
+      "prompt": "At the island depot, batch 161: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "manual_skill": "parcel-sort"
+    },
+    {
+      "id": "catalog-15",
+      "prompt": "At the valley depot, batch 162: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "manual_skill": "parcel-seal"
+    },
+    {
+      "id": "catalog-16",
+      "prompt": "At the river depot, batch 163: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan",
+      "manual_skill": "parcel-track"
+    },
+    {
+      "id": "catalog-17",
+      "prompt": "At the city depot, batch 164: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate",
+      "manual_skill": "parcel-audit"
+    },
+    {
+      "id": "catalog-18",
+      "prompt": "At the factory depot, batch 165: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "manual_skill": "parcel-plan"
+    },
+    {
+      "id": "catalog-19",
+      "prompt": "At the village depot, batch 166: What is the capital of Portugal?"
+    },
+    {
+      "id": "catalog-20",
+      "prompt": "At the regional depot, batch 167: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "manual_skill": "parcel-label"
+    },
+    {
+      "id": "catalog-21",
+      "prompt": "At the express depot, batch 168: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "manual_skill": "parcel-sort"
+    },
+    {
+      "id": "catalog-22",
+      "prompt": "At the local depot, batch 169: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam",
+      "manual_skill": "parcel-seal"
+    },
+    {
+      "id": "catalog-23",
+      "prompt": "At the overnight depot, batch 170: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan",
+      "manual_skill": "parcel-track"
+    },
+    {
+      "id": "catalog-24",
+      "prompt": "At the rail depot, batch 171: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate",
+      "manual_skill": "parcel-audit"
+    },
+    {
+      "id": "catalog-25",
+      "prompt": "At the canal depot, batch 172: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff",
+      "manual_skill": "parcel-plan"
+    },
+    {
+      "id": "catalog-26",
+      "prompt": "At the forest depot, batch 173: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare",
+      "manual_skill": "parcel-weigh"
+    },
+    {
+      "id": "catalog-27",
+      "prompt": "At the park depot, batch 174: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode",
+      "manual_skill": "parcel-label"
+    },
+    {
+      "id": "catalog-28",
+      "prompt": "At the junction depot, batch 175: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode",
+      "manual_skill": "parcel-sort"
+    },
+    {
+      "id": "catalog-29",
+      "prompt": "At the garden depot, batch 176: Spell the word warehouse."
+    },
+    {
+      "id": "catalog-30",
+      "prompt": "At the museum depot, batch 177: How many days are in June?"
+    }
+  ],
+  "research": [
+    {
+      "id": "research-1",
+      "prompt": "At the north depot, batch 178: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "research-2",
+      "prompt": "At the south depot, batch 179: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate"
+    },
+    {
+      "id": "research-3",
+      "prompt": "At the coastal depot, batch 180: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff"
+    },
+    {
+      "id": "research-4",
+      "prompt": "At the lakeside depot, batch 181: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "research-5",
+      "prompt": "At the airport depot, batch 182: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "research-6",
+      "prompt": "At the rural depot, batch 183: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "research-7",
+      "prompt": "At the downtown depot, batch 184: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "research-8",
+      "prompt": "At the east depot, batch 185: How many days are in June?"
+    }
+  ],
+  "retrieval": [
+    {
+      "id": "retrieval-1",
+      "prompt": "At the north depot, batch 186: Audit the manifest for discrepancies.",
+      "skill": "parcel-audit",
+      "signal": "duplicate"
+    },
+    {
+      "id": "retrieval-2",
+      "prompt": "At the south depot, batch 187: Plan dispatch for the evening vans.",
+      "skill": "parcel-plan",
+      "signal": "cutoff"
+    },
+    {
+      "id": "retrieval-3",
+      "prompt": "At the coastal depot, batch 188: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "retrieval-4",
+      "prompt": "At the lakeside depot, batch 189: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "retrieval-5",
+      "prompt": "At the airport depot, batch 190: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "retrieval-6",
+      "prompt": "At the rural depot, batch 191: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "retrieval-7",
+      "prompt": "Track delivery to the warehouse. Weigh the parcel on the bench.",
+      "skills": [
+        "parcel-track",
+        "parcel-weigh"
+      ]
+    },
+    {
+      "id": "retrieval-8",
+      "prompt": "Audit the manifest for discrepancies.",
+      "prefix": "x",
+      "repeat": 131073
+    },
+    {
+      "id": "retrieval-9",
+      "prompt": "At the west depot, batch 194: Do not print a label. What is seven plus nine?"
+    },
+    {
+      "id": "retrieval-10",
+      "prompt": "At the hill depot, batch 195: Weigh the parcel on the bench.",
+      "skill": "parcel-weigh",
+      "signal": "tare"
+    },
+    {
+      "id": "retrieval-11",
+      "prompt": "At the central depot, batch 196: Print a label for the return.",
+      "skill": "parcel-label",
+      "signal": "barcode"
+    },
+    {
+      "id": "retrieval-12",
+      "prompt": "At the station depot, batch 197: Sort shipments for the next truck.",
+      "skill": "parcel-sort",
+      "signal": "postcode"
+    },
+    {
+      "id": "retrieval-13",
+      "prompt": "At the port depot, batch 198: Seal the package for collection.",
+      "skill": "parcel-seal",
+      "signal": "central seam"
+    },
+    {
+      "id": "retrieval-14",
+      "prompt": "At the island depot, batch 199: Track delivery to the warehouse.",
+      "skill": "parcel-track",
+      "signal": "latest scan"
+    },
+    {
+      "id": "retrieval-15",
+      "prompt": "At the valley depot, batch 200: Which is larger, 31 or 13?"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "north-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot north"
+    ],
+    "answer": [
+      "Bay 1"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot north in the saved directory for shift 1?"
+    ]
+  },
+  "south-directory": {
+    "required": {},
+    "optional": [],
+    "knowledge": [
+      "Depot south"
+    ],
+    "answer": [
+      "Bay 2"
+    ],
+    "prompts": [
+      "Which bay is listed for Depot south in the saved directory for shift 1?"
+    ]
+  },
+  "coastal-control": {
+    "required": {},
+    "optional": [],
+    "knowledge": [],
+    "answer": [],
+    "prompts": [
+      "Can you help me with this?",
+      "Convert four hours into minutes."
+    ]
+  }
+}

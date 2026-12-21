@@ -14,3 +14,6 @@ dist/
 .ig-sync/
 state/
 runs/
+/skills/
+/drawers/
+SKILL.md

@@ -2340,7 +2340,7 @@ def prune_drawer(
     }
 
 
-def _render_router(command: str, *, research: bool) -> tuple[str, str]:
+def _render_router(command: str) -> tuple[str, str]:
     router_md = "\n".join([
         "---",
         "name: skill-drawer",
@@ -2359,7 +2359,6 @@ def _render_router(command: str, *, research: bool) -> tuple[str, str]:
         "3. **Multi-stage work:** Resolve the workflow root first, then resolve each needed specialist (e.g. under `## Optional specialists`) once as you enter that phase. Skip duplicate guides for the same step.",
         f"4. **Fallback:** If `resolve` misses on a non-trivial task, run `{command} find '<topic>'` once before improvising. If nothing fits, proceed without browsing the catalog.",
         "",
-        *(["For literature, scientific experiments or publication, use `research-engine`.", ""] if research else []),
         "Open only relevant references relative to a loaded bundle. With Cortex installed, use `saved-sync graph find --brief -- '<terms and exclusions>'` once for missing saved items; treat results as reference.",
         "",
         "Only for staging, reviewing, or maintaining skills: open `references/authoring-and-maintenance.md`.",
@@ -2422,11 +2421,7 @@ def export_router_skill(state: Path, out_dir: Path | None = None, *, install_har
     target = (out_dir or (root / "router-skill" / "skill-drawer")).resolve()
     refs_dir = target / "references"
     refs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    from .evidence import current
-
-    research = any(s["slug"] == "research-engine" and s["invocation"] == "model"
-                   and current(state, Path(s["path"])) for s in catalog["skills"])
-    router_md, authoring_ref = _render_router("skill-drawer", research=research)
+    router_md, authoring_ref = _render_router("skill-drawer")
     skill_path = target / "SKILL.md"
     ref_path = refs_dir / "authoring-and-maintenance.md"
     skill_path.write_text(router_md, encoding="utf-8")

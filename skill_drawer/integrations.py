@@ -352,7 +352,7 @@ def _plan(agents, executable, state, auto_preflight, *, dry_run, remove=False, a
     if not remove and agents:
         argv = [str(executable.absolute()), "--state", str(state.absolute())]
         command = shlex.join(argv)
-        router_md, reference = _render_router(command, research=False)
+        router_md, reference = _render_router(command)
         for agent in dict.fromkeys(agents):
             if agent == "agy":
                 for skill, ref in agy_skill_pairs:
