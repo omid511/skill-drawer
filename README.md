@@ -1,16 +1,18 @@
-<p align="left">
-  <img alt="Skill Drawer logo" src="assets/logo.svg" width="64" height="64" />
-</p>
+<div align="center">
+  <img alt="Skill Drawer logo" src="assets/logo.svg" width="72" height="72" />
+  <h1>skill-drawer</h1>
+  <p>
+    <a href="https://pypi.org/project/skill-drawer/"><img alt="PyPI" src="https://img.shields.io/pypi/v/skill-drawer.svg" /></a>
+    <a href="https://github.com/omid511/skill-drawer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omid511/skill-drawer/actions/workflows/ci.yml/badge.svg" /></a>
+    <a href="https://pypi.org/project/skill-drawer/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/skill-drawer.svg" /></a>
+    <a href="pyproject.toml"><img alt="Dependencies: zero required" src="https://img.shields.io/badge/deps-zero%20required-brightgreen.svg" /></a>
+    <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green.svg" /></a>
+  </p>
+  <p><strong>The package manager and context-bounded router for large agent skill libraries.</strong><br />
+  Scale to dozens or hundreds of skills without stuffing your agent's context window on every turn, and keep borrowed sections up to date without clobbering your own rules.</p>
+</div>
 
-# skill-drawer
-
-[![PyPI](https://img.shields.io/pypi/v/skill-drawer.svg)](https://pypi.org/project/skill-drawer/)
-[![CI](https://github.com/omid511/skill-drawer/actions/workflows/ci.yml/badge.svg)](https://github.com/omid511/skill-drawer/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/pypi/pyversions/skill-drawer.svg)](https://pypi.org/project/skill-drawer/)
-[![Dependencies: zero required](https://img.shields.io/badge/deps-zero%20required-brightgreen.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-
-**The package manager and context-bounded router for large agent skill libraries.** Scale to dozens or hundreds of skills without stuffing your agent's context window on every turn, and keep borrowed sections up to date without clobbering your own rules. Supports **Claude Code**, **Codex**, **Antigravity**, **OMP**, and **`.agents`** through a compact Tier-0 router and optional local preflight hooks.
+Skill Drawer supports **Claude Code**, **Codex**, **Antigravity**, **OMP**, and **`.agents`** through a compact Tier-0 router and optional local preflight hooks.
 
 ### Why Skill Drawer (scaling past a handful of skills)
 
