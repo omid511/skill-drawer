@@ -292,13 +292,13 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             self.assertTrue((parent_md.parent / "references/commit.md").is_file())
             self.assertTrue((parent_md.parent / "references/review.md").is_file())
 
-    def test_accumulation_guards_capacity_budget_and_self_import(self):
+    def test_accumulation_preserves_budget_and_guards_self_import(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             state = root / "state"
             state.mkdir()
 
-            # 1. Write-time capacity backpressure blocks 6th skill in same subcategory without --force
+            # 1. Navigation targets don't block staging a distinct procedure.
             from skill_drawer.drawer import create_skill_from_scripts, export_router_skill, import_skills, optimize_skill
             distinct = [
                 ("latency-eval", "measuring p95 token latency across streaming endpoints"),
@@ -319,13 +319,13 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
 
             sc6 = root / "toxicity-audit.py"
             sc6.write_text('"""scoring toxicity thresholds."""\ndef run(): pass\n', encoding="utf-8")
-            blocked = create_skill_from_scripts(
+            staged = create_skill_from_scripts(
                 state, "toxicity-audit", [sc6],
                 use_when="scoring toxicity thresholds across multilingual completions",
                 domain="ai-research", subcategory="evals",
             )
-            self.assertFalse(blocked["created"])
-            self.assertTrue(blocked["blocked_by_capacity"])
+            self.assertFalse(staged["created"])
+            self.assertTrue(staged["staged"])
 
             # 2. Budget-enforced optimizer compresses multi-section bloat below 1200 tokens
             sections = "\n\n".join(

@@ -123,6 +123,11 @@ def main() -> int:
     args = parser.parse_args()
     manifest = Path(__file__).with_name("skill_preflight_eval.json").read_bytes()
     splits = json.loads(manifest)
+    if args.split in ("demo-handoffs", "all"):
+        from skill_drawer.discovery import workflow_cases
+        contract = Path(__file__).with_name("demo-workflow.json").read_bytes()
+        splits["demo-handoffs"] = workflow_cases(json.loads(contract))
+        manifest += contract
     if args.split not in splits and args.split != "all":
         parser.error(f"unknown split; choose from {', '.join(splits)}, all")
     cases = [c for split, batch in splits.items() if args.split in (split, "all")
@@ -131,6 +136,8 @@ def main() -> int:
         parser.error("select existing case IDs from the requested split")
     if args.omp and (not args.case or args.state is not None):
         parser.error("--omp requires explicit --case selections and the active state")
+    if args.omp and any(c.get("workflow") for c in cases):
+        parser.error("workflow cases require child dispatch, not an unscoped top-level --omp prompt")
     state = (args.state or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "ig-sync").resolve()
     dbs = [drawer_root(state) / "skill-graph.sqlite3", state / "reviewed.sqlite3"]
     emit({"split": args.split, "cases": len(cases), "manifest": hashlib.sha256(manifest).hexdigest(),
@@ -154,7 +161,8 @@ def main() -> int:
         from ig_graph import KnowledgeGraph
         with KnowledgeGraph(state, read_only=True) as kg:
             labels = {row[0] for row in kg.db.execute("SELECT label FROM node")}
-    results = [score(c, preflight(state, prompt(c)), active.keys(), labels) for c in cases]
+    results = [score(c, preflight(state, prompt(c), workflow=c.get("workflow")), active.keys(), labels)
+               for c in cases]
     covered_automatic = {slug for c in cases for slug in expected_skills(c)}
     emit({"manual_exact_passed": len(exact_cases) - len(exact_failures), "manual_exact_total": len(exact_cases),
           "manual_exact_failures": exact_failures,

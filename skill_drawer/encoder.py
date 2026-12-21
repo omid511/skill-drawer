@@ -10,6 +10,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ._platform import data_home
+
 if TYPE_CHECKING:
     from numpy import ndarray
 
@@ -27,9 +29,7 @@ _DEPS = ("tokenizers", "onnxruntime", "numpy")
 
 
 def _asset_dir() -> Path:
-    data = os.environ.get("XDG_DATA_HOME")
-    root = Path(data) if data else Path.home() / ".local" / "share"
-    return root / "skill-drawer" / "minilm"
+    return data_home() / "skill-drawer" / "minilm"
 
 
 def _verify(path: Path, actual: str, expected: str) -> None:

@@ -13,9 +13,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
+from ._platform import open_regular_nofollow
 from .drawer import (
-    _MAX_SKILLS_PER_SUBCATEGORY,
-    _MAX_SUBCATEGORIES_PER_DOMAIN,
     SkillRecord,
     _publish_bundle,
     _validate_slug,
@@ -42,15 +41,7 @@ def _directory(path: Path) -> bool:
 
 
 def _open_regular(path: Path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        mode = os.fstat(fd).st_mode
-        if not stat.S_ISREG(mode):
-            raise ValueError(f"not a regular file: {path}")
-        return os.fdopen(fd, "rb"), mode
-    except BaseException:
-        os.close(fd)
-        raise
+    return open_regular_nofollow(path)
 
 
 def _bundle(source: Path, destination: Path | None = None) -> str:
@@ -244,7 +235,6 @@ def discard(state: Path, revision: str) -> bool:
 def _check_publication(target: Path, slug: str) -> None:
     drawers = target.parents[2]
     has_drawers = _directory(drawers)
-    records = []
     index_dirs = {target.parent.parent}
     for domain in drawers.iterdir() if has_drawers else ():
         if not domain.is_symlink() and not domain.is_dir():
@@ -270,14 +260,6 @@ def _check_publication(target: Path, slug: str) -> None:
                 if bundle != target and (bundle.name == slug or rec.slug == slug):
                     raise FileExistsError(f"active guide with this slug already exists: {bundle}")
                 index_dirs.add(drawers / rec.domain)
-                records.append((bundle, rec.domain, rec.subcategory))
-    domain, subcategory = target.parent.parent.name, target.parent.name
-    subcategories = {sub for bundle, dom, sub in records if bundle != target and dom == domain}
-    if subcategory not in subcategories and len(subcategories) >= _MAX_SUBCATEGORIES_PER_DOMAIN:
-        raise ValueError(f"{domain} is full; reuse or consolidate a subcategory")
-    if sum(bundle != target and (dom, sub) == (domain, subcategory)
-           for bundle, dom, sub in records) >= _MAX_SKILLS_PER_SUBCATEGORY:
-        raise ValueError(f"{domain}/{subcategory} is full; archive or consolidate a guide")
     for directory in index_dirs:
         _directory(directory)
     for index in [drawers.parent / "DRAWERS.md", drawers.parent / "catalog.json",
@@ -340,6 +322,10 @@ def publish_stage(state: Path, ticket: dict) -> dict:
                 marker.unlink()
             raise
     catalog = rebuild_indexes(state)
+    if stored["kind"] == "package":
+        from .packages import activated
+
+        activated(state, stored)
     directory.rename(evidence / "completed")
     return {"published": True, "total_drawer_skills": catalog["total_skills"],
             **_result(stored, target / "SKILL.md")}

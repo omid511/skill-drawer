@@ -8,6 +8,7 @@ import re
 import stat
 from pathlib import Path
 
+from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow
 from .drawer import SkillRecord, _terms
 
 _REFERENCE = re.compile(
@@ -20,7 +21,7 @@ _SCAN_BYTES = 64 * 1024
 _SCAN_FILES = 32
 _TOTAL_BYTES = 2400
 _WINDOW = _TOTAL_BYTES // 2
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_DIR_FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if HAS_DIR_FD else 0
 
 
 def _open_dir(parts: tuple[str, ...], parent: int | None = None) -> int:
@@ -36,18 +37,24 @@ def _open_dir(parts: tuple[str, ...], parent: int | None = None) -> int:
     return fd
 
 
-def _read_reference(bundle: int, path: str) -> tuple[bytes, bool]:
-    *dirs, name = path.split("/")
-    directory = _open_dir(tuple(dirs), bundle)
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return b"", False
+def _read_reference(bundle: int | Path, path: str) -> tuple[bytes, bool]:
+    if isinstance(bundle, Path):
+        target = assert_no_symlink_ancestors(bundle.joinpath(*path.split("/")))
+        stream, _ = open_regular_nofollow(target)
+        with stream as source:
             data = source.read(_SCAN_BYTES + 1)
-    finally:
-        os.close(directory)
+    else:
+        *dirs, name = path.split("/")
+        directory = _open_dir(tuple(dirs), bundle)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return b"", False
+                data = source.read(_SCAN_BYTES + 1)
+        finally:
+            os.close(directory)
     capped = len(data) > _SCAN_BYTES
     data = data[:_SCAN_BYTES]
     if b"\x00" in data:
@@ -87,7 +94,11 @@ def excerpts(rec: SkillRecord, words: set[str]) -> list[dict]:
     ranked_paths = sorted((-len(words & _terms(path)), path) for path in paths)
     candidates = []
     try:
-        bundle = _open_dir(rec.path.parent.absolute().parts)
+        bundle: int | Path = (
+            _open_dir(rec.path.parent.absolute().parts)
+            if HAS_DIR_FD
+            else assert_no_symlink_ancestors(rec.path.parent)
+        )
     except OSError:
         return []
     try:
@@ -95,14 +106,15 @@ def excerpts(rec: SkillRecord, words: set[str]) -> list[dict]:
         for path_score, path in ranked_paths[:_SCAN_FILES]:
             try:
                 data, capped = _read_reference(bundle, path)
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError, ValueError):
                 continue
             data = data.strip()
             if data:
                 score, start = _best_start(data, words)
                 candidates.append((-score, path_score, path, start, data, capped))
     finally:
-        os.close(bundle)
+        if isinstance(bundle, int):
+            os.close(bundle)
 
     selected = sorted(candidates)[:2]
     result = []

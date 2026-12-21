@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+import shlex
 import sqlite3
 import sys
 import time
@@ -23,7 +25,9 @@ from functools import cache, lru_cache
 from pathlib import Path
 
 from .evidence import _Evidence
-from .query import _CONVERSATIONAL_TERMS, _TASK_BREAK, _QUERY_EXCLUSION, _explicit_terms
+from .query import (_CONVERSATIONAL_TERMS, _PROHIBITION, _TASK_BREAK, _QUERY_EXCLUSION,
+                    _action_terms, _context_terms, _explicit_terms, _strip_input_artifact_refs,
+                    _strip_scoped_exclusions, _token_lemmas, _workflow_request)
 from .drawer import (
     DOMAINS,
     SkillRecord,
@@ -57,6 +61,8 @@ _TERM_SEPARATORS = str.maketrans("-_", "  ")
 _EXCLUSION_CLAUSES = re.compile(r"[,;]|\bor\b", re.IGNORECASE)
 _SAVED_LOOKUP = re.compile(r"\b(?:what|which|where|find|pull|look up|retrieve|looking for|was there)\b", re.I)
 _SAVED_CUE = re.compile(r"\b(?:saved|saves|bookmarks?|bookmarked|did (?:i|we) save)\b", re.I)
+_SAVED_STATE = re.compile(r"\b(?:is|are|was|were|been|gets?|got)\s+(?:successfully\s+)?saved\b", re.I)
+_RECOMMENDATION = re.compile(r"\b(?:recommend|suggest|choose|compare|pick|alternatives?|options?)\b", re.I)
 _REQUEST = re.compile(
     r"^(?:(?:also|please|help me|can you|could you|i need to|i want to)\s+)*"
     r"(?:how to|build|choose|create|design|make|plan|map|rewrite|translate|review|audit|constrain|fix|run|test|check|verify)\b", re.I,
@@ -69,6 +75,68 @@ _TASK_ASIDE = re.compile(
     r"^there (?:is|are) no\b|\b(?:i|we) (?:may|might|could)\b.*\blater\b", re.IGNORECASE,
 )
 _TOPIC_ONLY = {"frontend", "backend", "ui"}
+_LIGHT_TERMS = frozenset(
+    "add another away back best bring build change clean close come create down end first fresh get give go "
+    "good have help just keep last less list little look make more move need new next one only open other part "
+    "place play produce put quick remain right run see send set short show simple start stay take tell try "
+    "turn up use want work".split()
+)
+_PROD_ACTIONS = frozenset(
+    "add adjust animate annotate arrange assemble audition bake balance beat block bounce build burn callout "
+    "capture choreograph chime circle clip closer combine compile compose convert create crop cut decide "
+    "decelerate define design draft draw drop duck ease edit embed encode enlarge expand explain export "
+    "extract fade film focus follow frame give glide grab highlight hold illustrate include isolate label lay "
+    "layer loop lower magnify make mark mix morph move narrate order organize organise outline overlay pace "
+    "package pan pick pin pitch place plan play point polish pop present prioritize prioritise produce propose "
+    "punch push recommend record reframe remove render reorder reshoot reveal ring rotate scale screencast "
+    "script sequence set settle shape shave shoot shorten show sketch slice slide slow soften sound spin "
+    "spotlight spring stamp stitch storyboard structure subtitle suggest swap sway sweep swing sync "
+    "synchronize time tighten tone track transition trim tuck turn underline underscore write zoom".split()
+)
+_NON_PROD_VERBS = frozenset(
+    "count debug diagnose fix inspect investigate list sort sum tally troubleshoot zip".split()
+)
+_STAGE_EXCLUSION_TERMS = frozenset(
+    "animation audio caption captions capture code diagram diagrams edit editing export exporting footage "
+    "generate generating graphic graphics implement implementing mix mixing motion music overlay overlays "
+    "page pages record recording screencast sequence sequences streaming subtitle subtitles transcription video".split()
+)
+_GENERIC_TECH_TERMS = frozenset(
+    "action api app application array audit backend bash build check checkbox class cli click code column "
+    "command component config configure content copy create css csv custom data date debug deploy design "
+    "dev developer doc docs document docker dom draft edit editor email engineer engineering error feature "
+    "file fix form frontend function git github guide handle help html http https implement input issue "
+    "js json library line link list local log message method mode module network node number object output "
+    "package page pipeline plan pr prevent process product project python query react readme regex repo "
+    "repository request rest review route row run script server service setup shell site software sql state "
+    "string style system table task tech technical test text time toggle tool type typescript ui update url "
+    "user video web workflow write writing xml yaml".split()
+)
+_CONCEPTUAL_ONLY = re.compile(
+    r"\bno\s+tool\s+recommendations?\b|"
+    r"^(?:in\s+[^,]{1,40},\s+)?what(?:'s|’s|\s+is)\s+the\s+difference\s+between\b",
+    re.I,
+)
+
+
+def _h1_title(raw: str | None) -> str:
+    if not raw:
+        return ""
+    _, body = _parse_frontmatter(raw)
+    for line in body.splitlines():
+        s = line.strip()
+        if s.startswith("# "):
+            return s[2:].strip()
+    return ""
+
+
+def _lemmatized_groups(text: str) -> list[set[str]]:
+    groups = []
+    for word in text.translate(_TERM_SEPARATORS).split():
+        terms = _context_terms(word.replace("|", " "))
+        if terms:
+            groups.append(terms)
+    return groups
 
 
 def _scope_terms(text: str) -> set[str]:
@@ -77,6 +145,26 @@ def _scope_terms(text: str) -> set[str]:
     terms = _terms(text.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
     terms.update(re.findall(r"\b(?:make|need|want)\b", text.lower()))
     return {term.removesuffix("s") if len(term) > 3 and not term.endswith("ss") else term for term in terms}
+
+
+def _handoff_terms(query: str, scope: set[str]) -> set[str]:
+    """Match authored action verbs and attached units only inside a workflow."""
+    terms = _explicit_terms(query.translate(_TERM_SEPARATORS), scope)
+    terms.update(_scope_terms(" ".join(re.findall(r"\b\d+(?:\.\d+)?([a-z]{2,})\b", query, re.I))))
+    if re.search(r"\b\d+(?:\.\d+)?[ -]?(?:s|secs?)\b", query, re.I):
+        terms.add("second")
+    # Infer actions at clause starts or in a requested output ("a coating for ..."),
+    # not from a source noun like "the existing coating".
+    for stem in re.findall(r"(?:(?:^|[.!?;:,\n]|\b(?:and|then|please|try|by|for|to|about)\b)\s*"
+                           r"|\b(?:want|need|like|make|create|produce|give me|send me)\s+(?:an?\s+)?"
+                           r"(?:(?:new|fresh|another|second|replacement)\s+(?:[a-z-]+\s+)?)?)"
+                           r"([a-z]{3,}?)(?:ing|ed)\b", query.lower()):
+        terms.update((stem, stem + "e"))
+        if stem[-1] == stem[-2]:
+            terms.add(stem[:-1])
+        elif stem.endswith("i"):
+            terms.add(stem[:-1] + "y")
+    return terms
 
 
 def _trigger_groups(text: str) -> list[set[str]]:
@@ -90,9 +178,14 @@ def _trigger_groups(text: str) -> list[set[str]]:
     return groups
 
 
+def _saved_lookup(query: str) -> bool:
+    # A result like “the form is saved” is not a request for saved references.
+    return bool(_SAVED_LOOKUP.search(query) and _SAVED_CUE.search(_SAVED_STATE.sub("", query)))
+
+
 def _intent_queries(clauses: list[str], query: str) -> tuple[str, str]:
     """Keep independent instructions out of the saved search and vice versa."""
-    if not (_SAVED_CUE.search(query) and _SAVED_LOOKUP.search(query)):
+    if not _saved_lookup(query):
         return query, query
     procedures, search = [], []
     for clause in clauses:
@@ -215,6 +308,9 @@ CREATE INDEX IF NOT EXISTS idx_bridges_domain ON bridges(domain);
 
 
 class SkillGraph:
+    # Only populated on an isolated prospective catalog after evidence validation.
+    _draft: SkillRecord | None = None
+
     def __init__(self, state: Path, *, read_only: bool = False):
         self.state = state
         self.root = drawer_root(state)
@@ -264,9 +360,12 @@ class SkillGraph:
 
     def sync(self) -> dict:
         """Sync active Skill Drawer records into SQLite, preserving usage stats & explicit edges."""
-        now = int(time.time())
         drawers_dir = self.root / "drawers"
         records, _ = discover_skills([self.root]) if drawers_dir.is_dir() else ([], {})
+        return self._sync_records(records)
+
+    def _sync_records(self, records: list[SkillRecord]) -> dict:
+        now = int(time.time())
         active_slugs = {r.slug for r in records}
 
         with self.db:
@@ -429,6 +528,9 @@ class SkillGraph:
         now = int(time.time())
         with self.db:
             self._upsert_edge(src, dst, relation, 1.0, reason.strip() or "manual link", "manual", now)
+            if relation in {"supersedes", "conflicts_with"}:
+                from .discovery import guard_links
+                guard_links(self)
         return {"linked": True, "src": src, "relation": relation, "dst": dst, "symmetric": relation in _SYMMETRIC}
 
     def remove_link(self, src: str, relation: str, dst: str) -> dict:
@@ -441,6 +543,9 @@ class SkillGraph:
                 removed += self.db.execute(
                     "DELETE FROM edges WHERE src=? AND dst=? AND relation=?", (s, d, relation)
                 ).rowcount
+            if removed and relation in {"supersedes", "conflicts_with"}:
+                from .discovery import guard_links
+                guard_links(self)
         return {"unlinked": removed > 0, "removed_edges": removed, "src": src, "relation": relation, "dst": dst}
 
     def stats(self) -> dict:
@@ -504,7 +609,8 @@ class SkillGraph:
 
     def _walk(self, query_or_slug: str, *, domain: str | None, hops: int,
               max_nodes: int, token_budget: int, mark_used: bool, curated_only: bool,
-              texts: dict[str, str] | None = None) -> dict:
+              texts: dict[str, str] | None = None, preview: SkillRecord | None = None,
+              trace: dict | None = None, workflow: str | None = None) -> dict:
         hops = max(0, min(hops, 2))
         max_nodes = max(1, min(max_nodes, 8))
         token_budget = max(300, min(token_budget, 8_000))
@@ -520,6 +626,16 @@ class SkillGraph:
             row["slug"]: row
             for row in self.db.execute(active, () if curated_only else (exact,))
         }
+        if trace is not None:
+            for row in self.db.execute("SELECT slug, invocation FROM skills WHERE status='active'"):
+                if row["slug"] not in all_rows:
+                    trace[row["slug"]] = dict(reason="manual-only" if row["invocation"] != "model" else "unsourced")
+            for slug in all_rows:
+                trace[slug] = dict(reason="no matching task")
+        # Body-only proposal: simulate allocation and ranking without publishing or writing the index.
+        if preview is not None and preview.slug in all_rows:
+            all_rows[preview.slug] = dict(all_rows[preview.slug], tokens=preview.tokens,
+                                          health_score=audit_skill(preview)['score'])
         if not all_rows:
             return {"query": query_or_slug, "domain": domain or "all", "nodes": [], "suppressed_conflicts": [], "budget": {"limit": token_budget, "allocated_full_tokens": 0}}
 
@@ -532,6 +648,8 @@ class SkillGraph:
 
         @cache
         def candidate(slug: str) -> str | None:
+            if self._draft is not None and slug == self._draft.slug:
+                return self._draft.raw
             row = all_rows.get(slug)
             if row is None:
                 row = self.db.execute("SELECT path, sha256, sources_json FROM skills WHERE slug=?", (slug,)).fetchone()
@@ -541,16 +659,20 @@ class SkillGraph:
             if ((curated_only or bound or row["sources_json"] != "[]")
                     and hashlib.sha256(raw.encode()).hexdigest()[:16] != row["sha256"]):
                 return None
-            return raw
+            return preview.raw if preview is not None and preview.slug == slug else raw
 
         @cache
         def route(slug: str) -> tuple[str, list[str]] | None:
             if slug not in all_rows or candidate(slug) is None:
+                if trace is not None:
+                    trace[slug]["reason"] = "missing or stale evidence"
                 return None
             # Stale evidence doesn't shadow a predecessor; invocation policy still applies.
             canon, chain = self._resolve_supersedes(slug, lambda dst: candidate(dst) is not None)
             if all(dst in all_rows for dst in chain):
                 return canon, chain
+            if trace is not None:
+                trace[slug]["reason"] = "ineligible redirect"
 
         @cache
         def branches(slug: str) -> dict[str, str]:
@@ -559,56 +681,445 @@ class SkillGraph:
             ) if dst in all_rows and all_rows[dst]["invocation"] == "model"
                 and all_rows[dst]["sources_json"] != "[]" and (resolved := route(dst)) and resolved[0] == dst}
 
+        # A scoped dispatch asks for one operation, not a catalog-wide search.
+        scoped = curated_only and workflow is not None
+        root_route = route(workflow) if scoped and workflow in all_rows else None
+        current_root = root_route and root_route[0] == workflow
+        allowed = branches(workflow) if current_root else {}
+        meta = _parse_frontmatter(candidate(workflow))[0] if current_root else {}
+        cues = meta.get("handoffs")
+        if not isinstance(cues, list):
+            cues = []
+        action_mode = meta.get("handoff-mode") == "action"
         rankable = [(slug, row, bool(domain and row["domain"] != domain))
                     for slug, row in all_rows.items()
-                    if (not domain or row["domain"] == domain or domain in domain_bridges.get(slug, ()))]
+                    if (not scoped or slug in allowed)
+                    and (not domain or row["domain"] == domain or domain in domain_bridges.get(slug, ()))]
+
+        requested = exclusions_scope = None
+
+        def cue_hits(groups: list[set[str]], explicit: set[str]) -> set[str]:
+            if len(groups) < 2 or any(group.isdisjoint(explicit) for group in groups):
+                return set()
+            hits = {term for group in groups for term in group if term in explicit}
+            return set() if requested is not None and hits.isdisjoint(requested) else hits
+
+        def scoped_match(output: str, request: str, context: str, full: str, root: str) -> list[tuple[float, str, set[str]]]:
+            """Unified scoped scorer combining workflow cues and specialist capability profiles."""
+            act_tokens = _token_lemmas(request)
+            out_tokens = _token_lemmas(output)
+            ctx_tokens = _token_lemmas(context)
+            action_set = {m for lset in act_tokens.values() for m in lset}
+            output_set = {m for lset in out_tokens.values() for m in lset}
+            context_set = {m for lset in ctx_tokens.values() for m in lset}
+            full_excl_scope = _scope_terms(full) | _action_terms(full)
+            req_clean = _strip_input_artifact_refs(request)
+            req_excl_scope = _scope_terms(req_clean) | _action_terms(req_clean)
+            candidates = [root, *allowed.keys()]
+
+            # Parse workflow handoff cues grouped by target specialist.
+            handoff_by_target: dict[str, list[list[set[str]]]] = defaultdict(list)
+            for cue in cues:
+                target, _, pattern = cue.partition(":")
+                target = target.strip()
+                if target != root and target not in allowed:
+                    continue
+                groups = _lemmatized_groups(pattern)
+                if len(groups) >= 2:
+                    handoff_by_target[target].append(groups)
+
+            # Build capability profiles for every eligible specialist in the workflow.
+            profiles: dict[str, dict] = {}
+            df: dict[str, int] = defaultdict(int)
+            for slug in candidates:
+                row = all_rows[slug]
+                exclusions = _rank_inputs(slug, row["description"], row["tags_json"], row["subcategory"], True)[4]
+                if any(
+                    exclusion <= (req_excl_scope if (exclusion & _STAGE_EXCLUSION_TERMS) else full_excl_scope)
+                    for exclusion in exclusions
+                ):
+                    if trace is not None:
+                        trace[slug] = dict(reason="excluded by description", workflow=root)
+                    continue
+                pos_desc = _EXCLUDED_USE.split(row["description"], 1)[0]
+                h1 = _h1_title(candidate(slug))
+                branch_label = allowed.get(slug, "")
+                slug_terms = _context_terms(slug.translate(_TERM_SEPARATORS)) - _TOPIC_ONLY
+                branch_terms = _context_terms(branch_label) - _TOPIC_ONLY
+                desc_terms = _context_terms(f"{pos_desc} {h1}", include_past=False) - _TOPIC_ONLY
+                tags = json.loads(row["tags_json"])
+                tag_groups = [_lemmatized_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
+                tag_groups = [gs for gs in tag_groups if len(gs) >= 2]
+                # Detect tool-gated triggers (e.g. every trigger requires a single brand/tool token like "remotion").
+                tool_gate: set[str] = set()
+                if tag_groups and len(tag_groups[0][0]) <= 2:
+                    common_first = set.intersection(*(gs[0] for gs in tag_groups))
+                    if common_first and common_first <= slug_terms:
+                        tool_gate = common_first
+                cue_terms = {t for gs in handoff_by_target.get(slug, ()) for g in gs for t in g}
+                tag_terms = {t for gs in tag_groups for g in gs for t in g}
+                profile_terms = slug_terms | branch_terms | desc_terms | tag_terms | cue_terms
+                for term in profile_terms:
+                    df[term] += 1
+                profiles[slug] = dict(
+                    slug_terms=slug_terms,
+                    branch_terms=branch_terms,
+                    desc_terms=desc_terms,
+                    cap_terms=slug_terms | branch_terms | desc_terms,
+                    tag_groups=tag_groups,
+                    tool_gate=tool_gate,
+                    handoff_groups=handoff_by_target.get(slug, ()),
+                )
+
+            if not profiles:
+                return []
+
+            def term_weight(term: str) -> float:
+                base = 1.0 / (1.0 + 0.45 * max(0, df.get(term, 1) - 1))
+                return base * 0.25 if term in _LIGHT_TERMS else base
+
+            def dedup_score(matched_lemmas: set[str], tokens_map: dict[str, set[str]]) -> tuple[float, set[str]]:
+                total = 0.0
+                surface: set[str] = set()
+                for tok, lset in tokens_map.items():
+                    overlap = lset & matched_lemmas
+                    if overlap:
+                        surface.add(tok)
+                        if lset & _LIGHT_TERMS:
+                            total += min(term_weight(m) for m in (lset & _LIGHT_TERMS))
+                        else:
+                            total += max(term_weight(m) for m in overlap)
+                return total, surface
+
+            # Determine whether the request expresses a production/planning action (not pure debug/sort/nouns).
+            has_prod_action = bool(action_set & _PROD_ACTIONS)
+            first_word = next(iter(re.findall(r"[a-z]+", request.lower())), "")
+            pure_non_prod = first_word in _NON_PROD_VERBS and not (action_set & (_PROD_ACTIONS - _LIGHT_TERMS))
+            if pure_non_prod and action_mode:
+                return []
+
+            # In non-action workflows, honor output/request precedence over source-only context.
+            output_ctx = output_set
+            request_ctx = action_set
+
+            scored: list[tuple[float, str, set[str], int, bool]] = []
+            for slug, prof in profiles.items():
+                # Channel 1: Authored workflow handoff cues (accumulate ALL satisfied cues; no flat 2.5 cap).
+                all_cue_hits: set[str] = set()
+                best_groups = 0
+                primary_hit = False
+                for groups in prof["handoff_groups"]:
+                    if action_mode and groups[0].isdisjoint(action_set):
+                        continue
+                    if any(g.isdisjoint(context_set) for g in groups):
+                        continue
+                    hits = {t for g in groups for t in (g & context_set)}
+                    _, cue_surf = dedup_score(hits, ctx_tokens)
+                    if len(cue_surf) < 2 or hits.isdisjoint(action_set):
+                        continue
+                    all_cue_hits.update(hits)
+                    if len(groups) > best_groups:
+                        best_groups = len(groups)
+                    if not groups[0].isdisjoint(output_set):
+                        primary_hit = True
+
+                # Channel 2: Specialist capability profile (description + H1 + branch + trigger tags).
+                trigger_hits: set[str] = set()
+                for gs in prof["tag_groups"]:
+                    if not any(g.isdisjoint(context_set) for g in gs):
+                        th = {t for g in gs for t in (g & context_set)}
+                        _, th_surf = dedup_score(th, ctx_tokens)
+                        if len(th_surf) >= 2 and not th.isdisjoint(action_set):
+                            trigger_hits.update(th)
+
+                cap_hits = prof["cap_terms"] & context_set
+                cap_non_light = {t for t in (cap_hits | trigger_hits) if t not in _LIGHT_TERMS}
+                cap_weight, cap_surf = dedup_score(cap_non_light, ctx_tokens)
+                _, cap_act_surf = dedup_score(cap_non_light, act_tokens)
+
+                cap_qualified = False
+                if action_mode:
+                    if has_prod_action:
+                        gate = prof["tool_gate"]
+                        if gate and gate.isdisjoint(context_set):
+                            cap_qualified = False
+                        elif trigger_hits and cap_weight >= 1.35:
+                            cap_qualified = True
+                        elif len(cap_surf) >= 2 and len(cap_act_surf) >= 1 and cap_weight >= 1.50:
+                            cap_qualified = True
+                else:
+                    # Non-action workflow: preserve rank() semantics on branch specialists (not root without cue).
+                    if slug != root:
+                        if prof["tag_groups"]:
+                            if trigger_hits and not trigger_hits.isdisjoint(action_set):
+                                cap_qualified = True
+                        else:
+                            raw_cap = (prof["slug_terms"] | prof["desc_terms"]) & context_set
+                            _, raw_surf = dedup_score(raw_cap, ctx_tokens)
+                            if len(raw_surf) >= 2 and not raw_cap.isdisjoint(action_set):
+                                cap_qualified = True
+                                cap_non_light = raw_cap
+
+                if not all_cue_hits and not cap_qualified:
+                    if trace is not None and "score" not in trace[slug]:
+                        _, dbg_surf = dedup_score(cap_hits, ctx_tokens)
+                        trace[slug] = dict(reason="workflow cue not met", workflow=root, matched=sorted(dbg_surf))
+                    continue
+
+                # Combine all domain evidence continuously per unique token (no flat 2.5 ceiling or stem double-count).
+                all_hits = set(all_cue_hits)
+                if cap_qualified or all_cue_hits:
+                    all_hits.update(cap_non_light)
+                    all_hits.update(trigger_hits)
+                evidence, surf_hits = dedup_score(all_hits, ctx_tokens)
+                if len(surf_hits) < 2 or evidence < 0.65:
+                    continue
+                action_ev, _ = dedup_score(all_hits, act_tokens)
+
+                if all_cue_hits:
+                    base = float(best_groups) + (0.5 if primary_hit else 0.0)
+                else:
+                    in_out = bool(cap_non_light & output_set) or bool(trigger_hits & output_set)
+                    base = 1.5 + (0.5 if in_out else 0.0)
+
+                # In non-action mode, prioritize candidates matching output/request directly over context-only.
+                tier = 0
+                if not action_mode:
+                    if all_hits <= output_ctx or (all_cue_hits and not all_cue_hits.isdisjoint(output_set)):
+                        tier = 2
+                    elif not all_hits.isdisjoint(request_ctx):
+                        tier = 1
+
+                score = round(base + 0.9 * evidence + 0.4 * action_ev, 3)
+                scored.append((score, slug, surf_hits, tier, all_hits))
+                if trace is not None:
+                    trace[slug] = dict(reason="not selected by ranking or task limits", workflow=root,
+                                       score=score, matched=sorted(surf_hits))
+
+            if not scored:
+                return []
+
+            if not action_mode:
+                best_tier = max(item[3] for item in scored)
+                if best_tier > 0:
+                    scored = [item for item in scored if item[3] == best_tier]
+
+            scored.sort(key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
+            top = scored[0]
+            if len(scored) == 1:
+                if trace is not None:
+                    trace[top[1]] = dict(reason="workflow match", workflow=root,
+                                         score=top[0], matched=sorted(top[2]))
+                return [(top[0], top[1], top[2])]
+
+            runner = scored[1]
+            runner_uniq_ev, _ = dedup_score(
+                runner[4], {tok: lset for tok, lset in act_tokens.items() if tok in (runner[2] - top[2])},
+            )
+            top_uniq_ev, _ = dedup_score(
+                top[4], {tok: lset for tok, lset in act_tokens.items() if tok in (top[2] - runner[2])},
+            )
+            # Genuine multi-stage brief: runner-up carries substantial independent requested action evidence.
+            two_stage = runner_uniq_ev >= 1.5 and runner[0] >= top[0] * 0.65
+            decisive = not two_stage and (
+                (top[0] >= runner[0] * 1.35 and (top[0] - runner[0]) >= 1.2)
+                or (runner_uniq_ev < 1.15 and top_uniq_ev >= runner_uniq_ev + 1.0
+                    and top[0] >= runner[0] * 1.20 and (top[0] - runner[0]) >= 1.0)
+            )
+            if decisive:
+                if trace is not None:
+                    trace[top[1]] = dict(reason="workflow match", workflow=root,
+                                         score=top[0], matched=sorted(top[2]))
+                return [(top[0], top[1], top[2])]
+
+            competitive = [item for item in scored if top[0] < item[0] * 1.35 or (top[0] - item[0]) < 1.2]
+            if trace is not None:
+                for sc, slug, hits, _, _ in competitive:
+                    trace[slug] = dict(reason="ambiguous handoff", workflow=root,
+                                       score=sc, matched=sorted(hits))
+            return [(sc, slug, hits) for sc, slug, hits, _, _ in competitive]
+
+        @cache
+        def catalog_index():
+            entries = []
+            cdf: dict[str, int] = defaultdict(int)
+            for slug, row, via_bridge in rankable:
+                pos_desc = _EXCLUDED_USE.split(row["description"], 1)[0]
+                slug_terms = _context_terms(slug.translate(_TERM_SEPARATORS)) - _TOPIC_ONLY
+                desc_terms = _context_terms(pos_desc, include_past=False) - _TOPIC_ONLY
+                tags = json.loads(row["tags_json"])
+                tag_groups = [_lemmatized_groups(tag[8:]) for tag in tags if tag.startswith("trigger:")]
+                tag_groups = [gs for gs in tag_groups if len(gs) >= 2]
+                titles = [_scope_terms(tag[6:]) for tag in tags if tag.startswith("title:")]
+                exclusions = _rank_inputs(slug, row["description"], row["tags_json"], row["subcategory"], True)[4]
+                tool_gate: set[str] = set()
+                if tag_groups and len(tag_groups[0][0]) <= 2:
+                    common_first = set.intersection(*(gs[0] for gs in tag_groups))
+                    if common_first and common_first <= slug_terms:
+                        tool_gate = common_first
+                elif not tag_groups and len(slug_terms) == 1:
+                    only = next(iter(slug_terms))
+                    if re.search(rf"\b{re.escape(only.capitalize())}\b", pos_desc):
+                        tool_gate = {only}
+                tag_terms = {t for gs in tag_groups for g in gs for t in g}
+                all_prof = slug_terms | desc_terms | tag_terms
+                for t in all_prof:
+                    cdf[t] += 1
+                entries.append((slug, row, via_bridge, slug_terms, desc_terms, tag_groups, titles, exclusions, tool_gate, all_prof))
+            return entries, cdf
 
         def rank(query: str) -> list[tuple[float, str, set[str]]]:
-            if curated_only:
-                query = _QUERY_EXCLUSION.sub(" ", query)
             # Taxonomy tags can boost a match, but can't identify the task on their own.
             scope = _scope_terms(query)
             explicit = _explicit_terms(query.translate(_TERM_SEPARATORS), scope)
             distinct = _terms(query.translate(_TERM_SEPARATORS)) - _CONVERSATIONAL_TERMS
             if len(distinct) < 2 and len(explicit) < 2:
                 return []
-            terms = _terms(query) - _CONVERSATIONAL_TERMS
-            matches = []
-            for slug, row, via_bridge in rankable:
-                triggers, slug_terms, description_terms, tag_terms, exclusions, cues, titles = _rank_inputs(
-                    slug, row["description"], row["tags_json"], row["subcategory"], curated_only,
-                )
-                if any(exclusion <= scope for exclusion in exclusions):
-                    continue
-                if cues:
-                    # Broad guides opt in to coherent term groups rather than arbitrary pairs.
-                    hits = set()
-                    for cue in cues:
-                        if len(cue) >= 2 and all(not group.isdisjoint(explicit) for group in cue):
-                            for group in cue:
-                                hits.update(group & explicit)
-                else:
-                    if len(distinct) < 2:
+            if not curated_only:
+                terms = _terms(query) - _CONVERSATIONAL_TERMS
+                matches = []
+                for slug, row, via_bridge in rankable:
+                    triggers, slug_terms, description_terms, tag_terms, exclusions, cues_t, titles = _rank_inputs(
+                        slug, row["description"], row["tags_json"], row["subcategory"], False,
+                    )
+                    if any(exclusion <= (exclusions_scope or scope) for exclusion in exclusions):
                         continue
-                    hits = distinct & triggers
-                    if curated_only:
-                        hits -= _TOPIC_ONLY
-                    if len(hits) < 2:
+                    if cues_t:
+                        hits = set()
+                        for cue in cues_t:
+                            hits.update(cue_hits(cue, explicit))
+                    else:
+                        if len(distinct) < 2:
+                            continue
+                        hits = distinct & triggers
+                        if len(hits) < 2:
+                            for title in titles:
+                                if len(title) >= 3 and title <= scope:
+                                    hits = title
+                                    break
+                    if len(hits) < 2 or (requested is not None and hits.isdisjoint(requested)):
+                        continue
+                    score = (
+                        4.0 * len(terms & slug_terms)
+                        + 2.5 * len(terms & description_terms)
+                        + 2.0 * len(terms & tag_terms)
+                    )
+                    if via_bridge:
+                        score *= 0.9
+                    score *= 0.85 + 0.15 * (row["health_score"] / 100.0)
+                    matches.append((round(score, 2), slug, hits))
+                return sorted(matches, key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
+
+            if _CONCEPTUAL_ONLY.search(query.strip()):
+                return []
+
+            entries, cdf = catalog_index()
+            n_cat = max(1, len(entries))
+            small_catalog = n_cat <= 6
+            q_tokens = _token_lemmas(query)
+            q_lemmas = {m for lset in q_tokens.values() for m in lset}
+            excl_scope = (exclusions_scope or scope) | q_lemmas
+
+            def cat_weight(term: str) -> float:
+                if term in _LIGHT_TERMS or term in _GENERIC_TECH_TERMS:
+                    return 0.15
+                return 1.6 * math.log((n_cat + 1.5) / (cdf.get(term, 1) + 0.5)) / math.log(n_cat + 1.5)
+
+            generic_or_light = _LIGHT_TERMS | _GENERIC_TECH_TERMS
+
+            def dedup_cat(matched_lemmas: set[str]) -> tuple[float, set[str], int, float]:
+                total = 0.0
+                surface: set[str] = set()
+                non_gen = 0
+                min_w = 9.9
+                for tok, lset in q_tokens.items():
+                    overlap = lset & matched_lemmas
+                    if overlap:
+                        surface.add(tok)
+                        w = 0.15 if (lset & generic_or_light) else max(cat_weight(m) for m in overlap)
+                        total += w
+                        if w >= 0.55:
+                            non_gen += 1
+                            min_w = min(min_w, w)
+                return total, surface, non_gen, (0.0 if min_w == 9.9 else min_w)
+
+            matches = []
+            for slug, row, via_bridge, slug_terms, desc_terms, tag_groups, titles, exclusions, tool_gate, all_prof in entries:
+                if any(exclusion <= excl_scope for exclusion in exclusions):
+                    if trace is not None and "score" not in trace[slug]:
+                        trace[slug] = dict(reason="excluded by description")
+                    continue
+
+                # Channel 1: Lemmatized trigger groups (per-token deduplicated).
+                cue_lemmas: set[str] = set()
+                for gs in tag_groups:
+                    if not any(g.isdisjoint(q_lemmas) for g in gs):
+                        th = {t for g in gs for t in (g & q_lemmas)}
+                        _, s_th, _, _ = dedup_cat(th)
+                        if len(s_th) >= 2 and (requested is None or not th.isdisjoint(requested)):
+                            cue_lemmas.update(th)
+
+                # Channel 2: Structured capability profile (slug + description + lazy H1) with IDF & anchor gates.
+                cap_terms = slug_terms | desc_terms
+                if q_lemmas & cap_terms:
+                    h1 = _h1_title(candidate(slug))
+                    if h1:
+                        cap_terms = cap_terms | (_context_terms(h1, include_past=False) - _TOPIC_ONLY)
+
+                cap_w, cap_surf, cap_ng, cap_min_w = dedup_cat(cap_terms)
+                cap_qualified = False
+                explicit_tool = bool(tool_gate) and not tool_gate.isdisjoint(q_lemmas)
+                if small_catalog:
+                    if not tag_groups and len(cap_surf) >= 2:
+                        cap_qualified = True
+                    elif not tag_groups:
                         for title in titles:
                             if len(title) >= 3 and title <= scope:
-                                hits = title
+                                cap_qualified = True
+                                cap_terms = cap_terms | title
                                 break
-                if len(hits) < 2:
+                else:
+                    # Named tool/mode skills (e.g. caveman, ponytail, remotion) qualify cleanly when explicitly named.
+                    if explicit_tool and len(cap_surf) >= 2:
+                        cap_qualified = True
+                    elif not tool_gate:
+                        trig_union = {t for gs in tag_groups for g in gs for t in g}
+                        domain_ok = (not tag_groups) or bool(q_lemmas & trig_union)
+                        if domain_ok and cap_ng >= 2 and (
+                            (len(cap_surf) >= 3 and cap_w >= 2.55)
+                            or (len(cap_surf) >= 2 and cap_w >= 2.75 and cap_min_w >= 1.1)
+                        ):
+                            cap_qualified = True
+                        elif not tag_groups:
+                            for title in titles:
+                                if len(title) >= 3 and title <= scope:
+                                    cap_qualified = True
+                                    cap_terms = cap_terms | title
+                                    break
+
+                if not cue_lemmas and not cap_qualified:
+                    if trace is not None and "score" not in trace[slug]:
+                        trace[slug] = dict(reason="trigger group not met" if tag_groups else "insufficient matching terms",
+                                           matched=sorted(cap_surf))
                     continue
-                score = (
-                    4.0 * len(terms & slug_terms)
-                    + 2.5 * len(terms & description_terms)
-                    + 2.0 * len(terms & tag_terms)
-                )
+
+                combined = cue_lemmas | cap_terms
+                ev, surf_hits, ng_hits, _ = dedup_cat(combined)
+                if len(surf_hits) < 2 or (requested is not None and combined.isdisjoint(requested)):
+                    continue
+                if not small_catalog and not cue_lemmas and not explicit_tool and ng_hits < 2:
+                    continue
+
+                slug_ev, _, _, _ = dedup_cat(slug_terms)
+                desc_ev, _, _, _ = dedup_cat(desc_terms)
+                score = (2.5 if cue_lemmas else 0.0) + 1.5 * ev + 1.2 * slug_ev + 0.8 * desc_ev
                 if via_bridge:
                     score *= 0.9
                 score *= 0.85 + 0.15 * (row["health_score"] / 100.0)
-                matches.append((round(score, 2), slug, hits))
+                matches.append((round(score, 2), slug, surf_hits))
+                if trace is not None and score > trace[slug].get("score", -1):
+                    trace[slug] = dict(reason="not selected by ranking or task limits",
+                                       score=round(score, 2), matched=sorted(surf_hits))
             return sorted(matches, key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
 
         def linked_matches(query: str) -> list[tuple[float, str, set[str]]]:
@@ -627,39 +1138,64 @@ class SkillGraph:
                         return [primary, candidate]
             return [primary]
 
-        if exact in all_rows:
+        handoff_only = scoped
+        if exact in all_rows and (not scoped or exact in allowed):
             seeds = [(100.0, exact, set())]
+            if trace is not None:
+                trace[exact] = dict(reason="exact name", score=100, matched=[exact])
         elif curated_only:
-            parts = _TASK_BREAK.split(query_or_slug)
+            # Remove exclusions before splitting so a negated compound can't become a new task.
+            if scoped:
+                # Keep full pre-preservation text for `Not for ...` exclusion checks.
+                positive = _strip_scoped_exclusions(query_or_slug)
+            else:
+                positive = _QUERY_EXCLUSION.sub(" ", query_or_slug)
+            parts = _TASK_BREAK.split(positive)
             clauses = [part for part in parts if not _TASK_ASIDE.search(part)]
             if len(clauses) != len(parts):
-                query_or_slug = ". ".join(clauses)
-            procedure, query_or_slug = _intent_queries(clauses, query_or_slug)
+                positive = ". ".join(clauses)
+                query_or_slug = positive
+            procedure, lookup = _intent_queries(clauses, positive)
+            if lookup != positive:
+                query_or_slug = lookup
             if not procedure:
                 clauses = []
-            elif procedure != query_or_slug:
+            elif procedure != lookup:
                 clauses = _TASK_BREAK.split(procedure)
-            long_prompt = len(procedure) > 240
-            winners = []
-            seeds = []
-            # Separate clauses can request unrelated skills.
-            if long_prompt or (max_nodes > 1 and len(clauses) > 1):
-                winners = [match for clause in dict.fromkeys(clauses) for match in linked_matches(clause)]
-                winners.sort(key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
-            if max_nodes > 1 and winners:
-                primary = winners[0]
-                for other in winners[1:]:
-                    if primary[1] != other[1] and primary[2] - other[2] and other[2] - primary[2]:
-                        seeds = [primary, other]
-                        break
-            if not seeds:
-                seeds = winners[:1] if long_prompt else linked_matches(procedure)
+            if scoped:
+                output, request, context, full = _workflow_request(procedure)
+                seeds = []
+                if request and current_root:
+                    seeds = scoped_match(output, request, context, full, workflow)
+                    if len(seeds) > 1:
+                        if trace is not None:
+                            for _, slug, _ in seeds:
+                                trace[slug]["reason"] = "ambiguous workflow specialists"
+                        seeds = []
+                handoff_only = not _saved_lookup(lookup)
+            else:
+                long_prompt = len(procedure) > 240
+                winners = []
+                seeds = []
+                # Separate clauses can request unrelated skills.
+                if long_prompt or (max_nodes > 1 and len(clauses) > 1):
+                    winners = [match for clause in dict.fromkeys(clauses) for match in linked_matches(clause)]
+                    winners.sort(key=lambda item: (-item[0], all_rows[item[1]]["tokens"], item[1]))
+                if max_nodes > 1 and winners:
+                    primary = winners[0]
+                    for other in winners[1:]:
+                        if primary[1] != other[1] and primary[2] - other[2] and other[2] - primary[2]:
+                            seeds = [primary, other]
+                            break
+                if not seeds:
+                    seeds = winners[:1] if long_prompt else linked_matches(procedure)
         else:
             seeds = rank(query_or_slug)
 
         if not seeds:
             return {
                 "query": query_or_slug, "domain": domain or "all", "nodes": [],
+                **({"handoff_only": True} if handoff_only else {}),
                 "suppressed_conflicts": [], "redirects": [],
                 "budget": {"limit": token_budget, "allocated_full_tokens": 0},
             }
@@ -686,10 +1222,15 @@ class SkillGraph:
             canon, chain = resolved
             if canon != raw_slug:
                 redirects.append({"from": raw_slug, "to": canon, "chain": chain})
+                if trace is not None:
+                    trace[raw_slug].update(reason="superseded", target=canon)
+                    trace[canon]["via"] = raw_slug
             if canon in selected:
                 continue
             if canon in conflict_set:
                 suppressed_conflicts.append({"slug": canon, "reason": "conflicts_with higher-ranked selected skill"})
+                if trace is not None:
+                    trace[canon]["reason"] = "conflicts with higher-ranked skill"
                 continue
             row = all_rows[canon]
             via_bridge = bool(domain and row["domain"] != domain and domain in domain_bridges.get(canon, set()))
@@ -808,6 +1349,7 @@ class SkillGraph:
             "domain": domain or "all",
             "hops": hops,
             "nodes": nodes_out,
+            **({"handoff_only": True} if handoff_only else {}),
             "redirects": redirects,
             "suppressed_conflicts": suppressed_conflicts,
             "budget": {
@@ -1044,7 +1586,11 @@ class SkillGraph:
         with KnowledgeGraph(self.state, read_only=True) as kg:
             if preflight and _SAVED_CUE.search(query) and getattr(kg, "supports_fallback", False):
                 return kg.find(query, compact=True, related_sources=related, fallback=True)["matches"]
-            return kg.find(query if preflight else query[:240], compact=True, related_sources=related)["matches"]
+            matches = kg.find(query if preflight else query[:240], compact=True, related_sources=related)["matches"]
+            # Direct instructions need the guide's own evidence, not unrelated project suggestions.
+            if related and not (_SAVED_LOOKUP.search(query) or _SAVED_CUE.search(query) or _RECOMMENDATION.search(query)):
+                return [m for m in matches if any(s["id"] in related for s in m["sources"])]
+            return matches
 
     def resolve(
         self,
@@ -1056,6 +1602,9 @@ class SkillGraph:
         token_budget: int = 1_800,
         mark_used: bool = True,
         preflight: bool = False,
+        preview: SkillRecord | None = None,
+        trace: dict | None = None,
+        workflow: str | None = None,
     ) -> dict:
         """Single-call agent entrypoint: walk graph + hydrate ONLY load_full skills within budget."""
         if not self.read_only and (self.root / "drawers").is_dir() and not self.db.execute(
@@ -1069,7 +1618,8 @@ class SkillGraph:
             domain=domain,
             hops=hops,
             max_nodes=max_nodes,
-            token_budget=token_budget, mark_used=False, curated_only=preflight, texts=texts,
+            token_budget=token_budget, mark_used=False, curated_only=preflight, texts=texts, preview=preview, trace=trace,
+            workflow=workflow,
         )
         hydrated = []
         pointers = []
@@ -1079,11 +1629,15 @@ class SkillGraph:
             skill_path = Path(node["path"])
             location = f"{node['domain']}/{node['subcategory']}"
             tokens = node["tokens"]
+            if trace is not None:
+                trace[node["slug"]].update(reason="over token budget", tokens=tokens)
             if node["load_full"]:
                 raw = texts[node["slug"]]
                 tokens = estimate_tokens(raw)
                 if allocated_tokens + tokens <= budget["limit"]:
-                    _, body = _parse_frontmatter(raw)
+                    meta, body = _parse_frontmatter(raw)
+                    if trace is not None:
+                        trace[node["slug"]].update(reason="selected", tokens=tokens)
                     skill_dir = skill_path.parent
                     hydrated.append({
                         "slug": node["slug"],
@@ -1100,6 +1654,9 @@ class SkillGraph:
                                        if not preflight or rel != "references/synthesis.md" or rel in body],
                         "body": _guide_body(body, task if preflight and task != node["slug"] else None),
                         "branches": node["branches"],
+                        "workflow_root": bool(meta.get("handoffs")),
+                        **({"check_command": shlex.join(["skdr", "--state", str(self.state), "doctor", "--skill", node["slug"]])}
+                           if meta.get("requires") or any(k.startswith("requires-") for k in meta) else {}),
                     })
                     allocated_tokens += tokens
                     continue
@@ -1112,7 +1669,7 @@ class SkillGraph:
                 "load_command": f"skill-drawer resolve --no-mark-used -- {node['slug']}",
             })
 
-        marked_used = mark_used and not self.read_only
+        marked_used = mark_used and not self.read_only and preview is None
         if marked_used:
             self._mark_used([skill["slug"] for skill in hydrated])
         budget.update(allocated_full_tokens=allocated_tokens,
@@ -1121,7 +1678,7 @@ class SkillGraph:
         # Surface compact, curated matches without opening a second tool.
         knowledge_matches = []
         try:
-            found = self._saved_matches(walked["query"], hydrated, preflight)
+            found = [] if walked.get("handoff_only") else self._saved_matches(walked["query"], hydrated, preflight)
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             print(f"warning: saved knowledge lookup unavailable: {exc}", file=sys.stderr)
         else:
@@ -1157,6 +1714,8 @@ def format_resolved_markdown(payload: dict, *, compact: bool = False) -> str:
     for sk in payload["loaded"]:
         bridge = " [cross-domain bridge]" if sk["via_bridge"] else ""
         lines.append(f"<!-- skill:{sk['slug']} ({sk['location']}, ~{sk['tokens']} tok){bridge} -->")
+        if sk.get("check_command"):
+            lines.append(f"Before use, check local prerequisites: `{sk['check_command']}`.")
         base = Path(sk["directory"]) if sk.get("directory") else None
         if base is not None and (sk["scripts"] or sk["references"]):
             lines.extend((f"Bundle base: `{base}` (paths relative to this directory).", ""))

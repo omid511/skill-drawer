@@ -24,6 +24,11 @@ def _file_digest(path: Path) -> str:
 
 
 def _check_sources(state: Path, kind: str, inputs: dict) -> None:
+    if kind == "package":
+        from .packages import check_package
+
+        check_package(state, inputs)
+        return
     try:
         if kind == "import":
             valid = _bundle(Path(inputs["path"])) == inputs["digest"]
@@ -37,6 +42,13 @@ def _check_sources(state: Path, kind: str, inputs: dict) -> None:
                 re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_:-]{0,127}", post_id) is not None
                 and (entry := evidence._report(post_id)) is not None and _report_digest(entry) == digest
                 for post_id, digest in reports.items()
+            )
+        elif kind == "synthesize":
+            valid = (
+                isinstance(inputs.get("source"), str) and bool(inputs["source"])
+                and isinstance(inputs.get("version"), str) and bool(inputs["version"])
+                and isinstance(inputs.get("review_digest"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", inputs["review_digest"]) is not None
             )
         else:
             raise ValueError("unknown intake kind")

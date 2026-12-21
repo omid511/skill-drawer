@@ -86,7 +86,7 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale"):
             check_inputs(self.state, ticket, rec)
 
-    def test_script_stages_in_nonempty_bucket_but_not_full_bucket(self):
+    def test_script_stages_beyond_navigation_target(self):
         source = self.root / "verify.txt"
         source.write_text("Verify the release manifest.\n", encoding="utf-8")
         kwargs = dict(domain="devops", subcategory="automation", force=True)
@@ -109,9 +109,8 @@ class IntakeTests(unittest.TestCase):
         for index in range(1, drawer._MAX_SKILLS_PER_SUBCATEGORY):
             seed(index)
         result = drawer.create_skill_from_scripts(self.state, "verify-manifest", [source], **kwargs)
-        self.assertTrue(result["blocked_by_capacity"])
-        self.assertEqual(result["existing_in_bucket"], sorted(p.name for p in bucket.iterdir()))
-        self.assertEqual(list(staging.pending(self.state)), [])
+        self.assertTrue(result["staged"])
+        self.assertEqual([r.slug for _, r in staging.pending(self.state)], ["verify-manifest"])
 
     def test_source_edit_during_compilation_does_not_stage(self):
         source = self.root / "manifest.md"

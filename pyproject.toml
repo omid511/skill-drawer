@@ -11,7 +11,10 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -30,6 +33,7 @@ semantic = ["tokenizers", "onnxruntime", "numpy"]
 
 [project.scripts]
 skill-drawer = "skill_drawer.cli:main"
+skdr = "skill_drawer.cli:main"
 
 [build-system]
 requires = ["hatchling"]

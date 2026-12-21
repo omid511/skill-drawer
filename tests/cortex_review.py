@@ -30,6 +30,25 @@ class ReviewTests(unittest.TestCase):
                            domain='ai-research', subcategory='evals',
                            not_for='network debugging', reason='No existing workflow covers this check.')
 
+    def test_rewrite_requires_exact_local_anchor_and_consistency_verdict(self):
+        from skill_drawer.semantic_update import reconcile
+        edit = dict(line=2, before='Review receipts.', after='Review invoices.', reason='Document changed.')
+        old, new, local = 'Check receipts.', 'Check invoices.', '# Local\nReview receipts.\nKeep copies.'
+        for changes, verdict, error in [
+                ([dict(edit, line=1)], True, 'unanchored'),
+                ([edit], False, 'contradiction'),
+                ([edit], True, None)]:
+            responses = [json.dumps({'edits': changes}), json.dumps({'consistent': verdict})]
+            with patch('ig_enrich._omp', side_effect=responses):
+                runner = Reviewer(self.state, 'omp', 1)
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        reconcile(old, new, local, runner)
+                else:
+                    revised, evidence = reconcile(old, new, local, runner)
+                    self.assertEqual(revised, '# Local\nReview invoices.\nKeep copies.')
+                    self.assertTrue(evidence['review_only'])
+
     def guide(self):
         original = fixtures.SynthesisMaintenanceTests.reviewed_report('OldCache001', 'Measure cached tokens per request.')
         path = self.path.parent.parent / original['id'] / 'report.json'

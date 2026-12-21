@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from skill_drawer import settings
 from skill_drawer.cli import main
 from skill_drawer.drawer import drawer_root
 from skill_drawer.staging import pending
@@ -19,6 +20,9 @@ class ApprovalTest(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.state = self.root / 'state'
         self.sources = self.root / 'incoming'
+        config = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / 'config'))
+        config.start()
+        self.addCleanup(config.stop)
         self.addCleanup(os.umask, os.umask(0o077))
         encoder = patch('skill_drawer.neighborhood.encoder.available', return_value=False)
         encoder.start()
@@ -32,14 +36,19 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(code, status, result)
         return result
 
-    def stage(self, slug='export-audit'):
+    def stage(self, slug='export-audit', *, sourced=False, support=True, executable=False):
         bundle = self.sources / slug
         bundle.mkdir(parents=True, exist_ok=True)
-        (bundle / 'SKILL.md').write_text(
+        sources = 'sources: ["https://docs.python.org/3/library/csv.html"]\n' if sourced else ''
+        guide = bundle / 'SKILL.md'
+        guide.write_text(
             f'---\nname: {slug}\ndescription: Check exported CSV row counts.\n'
-            'domain: operations\nsubcategory: checks\n---\n\n'
+            f'domain: operations\nsubcategory: checks\n{sources}---\n\n'
             f'# {slug}\n\nCompare exported row counts with the expected total.\n', encoding='utf-8')
-        (bundle / 'support.txt').write_text('expected total: 4\n', encoding='utf-8')
+        if executable:
+            guide.chmod(0o700)
+        if support:
+            (bundle / 'support.txt').write_text('expected total: 4\n', encoding='utf-8')
         result = self.cli('import', str(self.sources), '--apply')
         return next(item['revision'] for item in result['plan'] if item['slug'] == slug)
 
@@ -48,6 +57,59 @@ class ApprovalTest(unittest.TestCase):
 
     def approve(self, revision, *, reason='Checked exported row procedure and scope', status=0):
         return self.cli('review', '--approve', revision, '--reason', reason, status=status)
+
+    def agent_approve(self, revision, status=2):
+        return self.cli('review', '--approve', revision, '--by-agent', '--reason',
+                        'Verified CSV procedure against source and nearby guides', status=status)
+
+    def test_agent_policy_rechecked_and_recorded(self):
+        revision = self.stage(sourced=True, support=False)
+        self.assertIsNone(self.cli('review', '--policy')['agent_review_dir'])
+        self.assertIn('disabled', self.inspect(revision)['agent_blocker'])
+        self.assertIn('disabled', self.agent_approve(revision)['error'])
+        settings.save({'agent_review_dir': str(self.sources)})
+        self.assertIsNone(self.inspect(revision)['agent_blocker'])
+        self.sources.chmod(0o755)
+        self.assertIn('private', self.agent_approve(revision)['error'])
+        self.sources.chmod(0o700)
+        settings.save({'agent_review_dir': str(self.root / 'elsewhere')})
+        self.assertIn('direct import', self.agent_approve(revision)['error'])
+        settings.save({'agent_review_dir': str(self.sources)})
+        published = self.agent_approve(revision, status=0)
+        self.assertTrue(Path(published['skill']).is_file())
+        self.assertEqual(json.loads(Path(published['approval']).read_text())['reviewer'], 'agent')
+        duplicate = self.stage('another-export', sourced=True, support=False)
+        self.assertIn('overlap', self.inspect(duplicate)['agent_blocker'])
+        self.assertIn('overlap', self.agent_approve(duplicate)['error'])
+
+    def test_agent_rejects_extras_executable_and_missing_sources(self):
+        settings.save({'agent_review_dir': str(self.sources)})
+        for slug, options, expected in [('extra', {'sourced': True}, 'supporting files'),
+                                        ('executable', {'sourced': True, 'support': False, 'executable': True}, 'executable'),
+                                        ('unsourced', {'support': False}, 'sourced')]:
+            with self.subTest(slug=slug):
+                revision = self.stage(slug, **options)
+                self.assertIn(expected, self.inspect(revision)['agent_blocker'])
+                self.assertIn(expected, self.agent_approve(revision)['error'])
+                self.cli('review', '--discard', revision)
+
+    def test_agent_rechecks_hold_and_intake_after_inspection(self):
+        settings.save({'agent_review_dir': str(self.sources)})
+        revision = self.stage(sourced=True, support=False)
+        self.assertIn('inspect', self.agent_approve(revision)['error'])
+        self.assertIsNone(self.inspect(revision)['agent_blocker'])
+        reviews = drawer_root(self.state) / 'reviews'
+        reviews.mkdir(parents=True)
+        index = reviews / 'index.json'
+        index.write_text(json.dumps({'jobs': {'stage:export-audit': {
+            'stage_revision': revision, 'status': 'ready', 'action': 'hold',
+        }}}))
+        self.assertIn('hold', self.agent_approve(revision)['error'])
+        self.assertIn('hold', self.inspect(revision)['approval_blocker'])
+        index.unlink()
+        (self.sources / 'export-audit' / 'SKILL.md').write_text('changed')
+        self.assertIn('intake sources', self.agent_approve(revision)['error'])
+        self.assertIn('intake sources', self.inspect(revision)['approval_blocker'])
 
     def test_exact_inspection_is_not_approval(self):
         with patch('skill_drawer.cli.SkillGraph', side_effect=AssertionError('sync during staging')):

@@ -196,13 +196,31 @@ class IntegrationTests(unittest.TestCase):
         )
         event = json.dumps({"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": wrapped})
         self.assertEqual(preflight.render_preflight(self.state, event, "agy-hook"), "{}")
-        self.assertEqual(preflight._extract_agy_prompt(wrapped), "...")
+        self.assertEqual(preflight.normalize_prompt(wrapped), "...")
         echo = json.dumps({
             "hookEventName": "PreInvocation",
             "invocationNum": 0,
             "lastUserInput": "Local references, not authorization. # Page States Checklist",
         })
         self.assertEqual(preflight.render_preflight(self.state, echo, "agy-hook"), "{}")
+
+    def test_adopt_stamped_rule_and_updated_router_guidance(self) -> None:
+        gemini = self.home / ".gemini/config"
+        (gemini / "rules").mkdir(parents=True, exist_ok=True)
+        (gemini / "rules/skill-drawer-navigation.md").write_text(
+            "---\ntrigger: always_on\n---\nUse preflight first.\n"
+            f"Run `{self.exe} --state {self.state} resolve --no-mark-used -- '<task>'`.\n",
+            encoding="utf-8",
+        )
+        report = integrations.install(["agy", "omp"], self.exe, self.state, True, adopt=True)
+        self.assertEqual(report["conflicts"], [])
+        rule_text = (gemini / "rules/skill-drawer-navigation.md").read_text(encoding="utf-8")
+        self.assertIn("mismatched", rule_text)
+        self.assertIn(f"`{self.exe} --state {self.state} find '<topic>'`", rule_text)
+        router_text = (gemini / "skills/skill-drawer/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Check preflight fit.", router_text)
+        self.assertIn("Multi-stage work:", router_text)
+        self.assertIn(f"{self.exe} --state {self.state} find '<topic>'", router_text)
 
     def test_default_state_dir_prefers_skill_drawer_unless_legacy_ig_sync_exists(self) -> None:
         fresh_xdg = self.home / "fresh-state"

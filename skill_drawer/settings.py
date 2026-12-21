@@ -1,6 +1,5 @@
 """User preferences with explicit, process-local overrides."""
 
-import fcntl
 import json
 from math import isfinite
 import os
@@ -8,14 +7,18 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import tomllib
 
+from ._platform import config_home, file_lock, state_home
+
 
 _DEFAULTS = {
     'profile': 'semantic',
     'state': '',
     'agents': [],
     'auto_preflight': True,
+    'fake_ip_dns': False,
     'budget': 1_800,
     'max_skills': 2,
+    'agent_review_dir': '',
     'review_backend': 'auto',
     'review_model': '',
     'review_tokens': 40_000,
@@ -28,15 +31,12 @@ _OVERRIDES: dict = {}
 
 
 def path() -> Path:
-    home = os.environ.get('XDG_CONFIG_HOME')
-    root = Path(home) if home and Path(home).is_absolute() else Path.home() / '.config'
-    return root / 'skill-drawer' / 'config.toml'
+    return config_home() / 'skill-drawer' / 'config.toml'
 
 
 def default_state_dir() -> Path:
     """Use ~/.local/state/skill-drawer for new standalone installs; preserve existing ig-sync state if present."""
-    state_home = os.environ.get('XDG_STATE_HOME')
-    base = Path(state_home) if state_home and Path(state_home).is_absolute() else Path.home() / '.local' / 'state'
+    base = state_home()
     legacy = base / 'ig-sync'
     if legacy.exists():
         return legacy
@@ -54,12 +54,12 @@ def _validate(values):
         match key:
             case 'profile':
                 valid = value in ('core', 'semantic', 'full')
-            case 'state':
+            case 'state' | 'agent_review_dir':
                 valid = _text(value) and (not value or Path(value).is_absolute())
             case 'agents':
                 valid = (isinstance(value, list) and all(isinstance(a, str) and a in _AGENTS for a in value)
                          and len(set(value)) == len(value))
-            case 'auto_preflight':
+            case 'auto_preflight' | 'fake_ip_dns':
                 valid = type(value) is bool
             case 'budget' | 'review_tokens':
                 valid = type(value) is int and 0 < value <= 2**63 - 1
@@ -116,9 +116,7 @@ def save(changes: dict) -> None:
     changes = _validate(changes)
     config = path()
     config.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    lock = os.open(config.with_suffix('.lock'), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(lock, 'w') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
+    with file_lock(config.with_suffix('.lock'), nonblocking=False, mode='w'):
         if config.is_symlink():
             raise ValueError(f'linked config file: {config}')
         values = _read(config) | changes

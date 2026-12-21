@@ -14,6 +14,10 @@ class _Jobs(dict):
         self.blocked = {}
 
 
+def _procedure(rec):
+    return rec.body.partition('\n')[2].strip() if rec.body.startswith('# ') else rec.body.strip()
+
+
 def _script_guide(rec):
     return '## Source Cues' in rec.body.splitlines()
 

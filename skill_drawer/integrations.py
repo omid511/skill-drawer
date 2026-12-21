@@ -12,6 +12,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
+from ._platform import config_home, safe_chmod
 from .drawer import _render_router
 
 _HOOK = "skill-drawer-preflight"
@@ -93,7 +94,11 @@ def _is_known_rule_file(raw: bytes) -> bool:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return False
-    return "skill-drawer resolve" in text and ("Use preflight first." in text or "trigger: always_on" in text or "alwaysApply: true" in text)
+    return (
+        "skill-drawer" in text
+        and " resolve" in text
+        and ("Use preflight first" in text or "trigger: always_on" in text or "alwaysApply: true" in text)
+    )
 
 
 def _is_known_omp_extension(raw: bytes) -> bool:
@@ -191,8 +196,7 @@ def _asset(name: str) -> str:
 
 
 def _ledger_path() -> Path:
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return config.absolute() / "skill-drawer/integrations.json"
+    return config_home().absolute() / "skill-drawer/integrations.json"
 
 
 def _guard(path: Path) -> None:
@@ -260,7 +264,7 @@ def _apply(path: Path, before: bytes | None, after: bytes | None) -> None:
             if before is None:
                 os.link(temporary, path)  # Do not replace a path created after planning.
             else:
-                temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+                safe_chmod(temporary, stat.S_IMODE(path.stat().st_mode))
                 temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -356,8 +360,13 @@ def _plan(agents, executable, state, auto_preflight, *, dry_run, remove=False, a
                     desired[ref] = reference.encode()
                 rule = _asset("agy-rule.md")
                 if not auto_preflight:
+                    rule = rule.replace("Use preflight first, but verify any auto-loaded guide matches the primary deliverable (not just a side platform, file format, or sub-step). ", "", 1)
                     rule = rule.replace("Use preflight first. ", "", 1)
-                rule_bytes = rule.replace("`skill-drawer resolve", f"`{command} resolve").encode()
+                rule_bytes = (
+                    rule.replace("`skill-drawer resolve", f"`{command} resolve")
+                    .replace("`skill-drawer find", f"`{command} find")
+                    .encode()
+                )
                 for rule_path in agy_rule_paths:
                     desired[rule_path] = rule_bytes
                 continue
@@ -367,13 +376,18 @@ def _plan(agents, executable, state, auto_preflight, *, dry_run, remove=False, a
             if extra:
                 rule = _asset(f"{agent}-rule.md")
                 if not auto_preflight:
+                    rule = rule.replace("Use preflight first, but verify any auto-loaded guide matches the primary deliverable (not just a side platform, file format, or sub-step). ", "", 1)
                     rule = rule.replace("Use preflight first. ", "", 1)
-                desired[extra[0]] = rule.replace("`skill-drawer resolve", f"`{command} resolve").encode()
+                desired[extra[0]] = (
+                    rule.replace("`skill-drawer resolve", f"`{command} resolve")
+                    .replace("`skill-drawer find", f"`{command} find")
+                    .encode()
+                )
             if agent == "omp":
                 extension = _asset(f"{_HOOK}.ts") if auto_preflight else None
                 desired[extra[1]] = (extension.replace(
-                    '[join(home, ".local/bin/skill-drawer"), "preflight"]',
-                    json.dumps([*argv, "preflight", "--format", "omp-hook"]), 1,
+                    '[join(home, ".local/bin/skill-drawer"), "preflight", "--format", "omp-json"]',
+                    json.dumps([*argv, "preflight", "--format", "omp-json"]), 1,
                 ).encode() if extension is not None else None)
     elif remove:
         desired = {Path(key): None for key in records if not _is_agy_hook_key(key)}

@@ -12,6 +12,7 @@ from skill_drawer.drawer import _build_from_reports, create_skill_from_reports
 from skill_drawer.graph import SkillGraph, format_resolved_markdown
 from skill_drawer.maintain import run_maintenance
 from skill_drawer.preflight import preflight
+from tests.test_graph import _write_drawer_skill
 
 
 class CortexIntegrationTests(unittest.TestCase):
@@ -181,6 +182,33 @@ class CortexIntegrationTests(unittest.TestCase):
                                  [("Cloudflare R2", "https://developers.cloudflare.com/r2/")])
                 exact = sg.resolve("  MOTION  ")
                 self.assertEqual([m["label"] for m in exact["knowledge_matches"]], ["Motion"])
+
+                _write_drawer_skill(state, "frontend", "ui-engineering", "studio",
+                                    description="Plan an exhibition.", body="Check the venue.",
+                                    extra_fm='sources: [example]\nhandoffs: ["studio: bucket outbound"]\n')
+                sg.sync()
+                scoped = preflight(state, storage_paraphrase, workflow="studio")
+                self.assertEqual(scoped["skills"], ["studio"])
+                self.assertEqual(scoped["knowledge"], [])
+                result = preflight(state, "Show what happens to outbound transfers when the bucket is saved.",
+                                   workflow="studio")
+                self.assertEqual(result["skills"], ["studio"])
+                self.assertEqual(result["knowledge"], [])
+                combined = preflight(state, "Choose a bucket for outbound transfers. "
+                                     "Which saved tool supports real-time collaboration?", workflow="studio")
+                self.assertEqual(combined["skills"], ["studio"])
+                self.assertEqual(combined["knowledge"], ["Jitter"])
+
+                _write_drawer_skill(state, "frontend", "ui-engineering", "buckets",
+                                    description="Configure S3-compatible storage.", body="Check the region.",
+                                    extra_fm='sources: [example]\ntags: ["trigger:s3 storage"]\n')
+                sg.sync()
+                direct = preflight(state, "Configure S3 compatible object storage with no egress fees.")
+                self.assertEqual(direct["skills"], ["buckets"])
+                self.assertEqual(direct["knowledge"], [])
+                choice = preflight(state, "Which S3 compatible object storage has no egress fees?")
+                self.assertEqual(choice["skills"], ["buckets"])
+                self.assertEqual(choice["knowledge"], ["Cloudflare R2"])
 
             result = subprocess.run(
                 [sys.executable, "-B", "-m", "skill_drawer", "--state", str(state),

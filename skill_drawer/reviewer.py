@@ -1,6 +1,7 @@
 """Text-only review. Models recommend; deterministic authoring checks eligibility."""
 
 import json
+import re
 from pathlib import Path
 import tempfile
 
@@ -107,12 +108,12 @@ class Reviewer:
             return dict(provider=provider, confirmed=[k for k in pairs if answer[k]],
                         disputed=[k for k in pairs if not answer[k]])
 
-    def ask(self, packet: dict) -> tuple[dict, str]:
+    def ask(self, packet: dict, *, instructions: str | None = None) -> tuple[dict, str]:
         from ig_enrich import _omp, _terminal_text
         from ig_model import ModelRun, ModelStop
         from ig_state import _unique_object
 
-        instructions = {'route': ROUTE, 'verify': VERIFY, 'stage': STAGE}.get(packet.get('kind'), PROMPT)
+        instructions = instructions or {'route': ROUTE, 'verify': VERIFY, 'stage': STAGE}.get(packet.get('kind'), PROMPT)
         prompt = instructions + json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
         if len(prompt.encode()) > 48_000:
             raise ValueError('review packet exceeds the input budget; narrow the source')
@@ -248,6 +249,12 @@ def validate(state: Path, packet: dict, proposal: dict, report: dict | None) -> 
             if not all(_line(proposal[k], 220) for k in ('use_when', 'not_for')):
                 raise ValueError('invalid proposed scope')
             with tempfile.TemporaryDirectory() as tmp:
+                # The isolated publication checks its evidence against the source report.
+                if not report or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_:-]{0,127}', report['id']):
+                    raise ValueError('invalid report ID')
+                source = Path(tmp) / 'posts' / report['id']
+                source.mkdir(parents=True)
+                (source / 'report.json').write_text(json.dumps(report), encoding='utf-8')
                 trial = _build_from_reports(Path(tmp), name, [report], use_when=proposal['use_when'],
                                             not_for=proposal['not_for'], domain=domain, subcategory=subcategory,
                                             existing_dirs=[state / 'skill-drawer'])

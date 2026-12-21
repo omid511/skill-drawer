@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from difflib import unified_diff
-import fcntl
 import hashlib
 import json
 import os
@@ -11,7 +10,8 @@ import re
 import time
 
 from . import settings
-from .cortex_queue import _Jobs, _activated, _approved_guides, _check_target, _declares_conflict, _script_guide
+from ._platform import file_lock
+from .cortex_queue import _Jobs, _activated, _approved_guides, _check_target, _declares_conflict, _procedure, _script_guide
 from .drawer import DOMAINS, _terms, discover_skills, drawer_root, load_skill_file
 from .evidence import current as evidence_current
 from .excerpts import excerpts
@@ -35,10 +35,6 @@ def _guide(rec, words, *, installed=True):
                 references=excerpts(rec, words) if installed and rec.references else [],
                 has_assets=bool(rec.scripts or rec.references), sourced=bool(rec.sources),
                 triggers=[t for t in rec.tags if t.startswith('trigger:')])
-
-
-def _procedure(rec):
-    return rec.body.partition('\n')[2].strip() if rec.body.startswith('# ') else rec.body.strip()
 
 
 def _outline(body):
@@ -293,9 +289,7 @@ def review(state: Path, *, run: bool = False, limit: int = 3, backend: str | Non
     if run:
         root.mkdir(parents=True, mode=0o700, exist_ok=True)
         # The shared ingestion lock only protects snapshots, not model latency.
-        fd = os.open(root / '.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'w') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with file_lock(root / '.lock', nonblocking=True, mode='w'):
             return _process(state, index, limit, backend, persist=True)
     return _process(state, index, 0, backend)
 

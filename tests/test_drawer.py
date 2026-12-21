@@ -143,7 +143,7 @@ class SkillDrawerTests(unittest.TestCase):
                 self.assertTrue((branch / "SKILL.md").is_file())
                 self.assertEqual((branch / "references/setup.md").read_text(), slug)
 
-    def test_import_accounts_for_existing_and_planned_capacity(self):
+    def test_import_publishes_beyond_navigation_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             state = root / "state"
@@ -160,24 +160,19 @@ class SkillDrawerTests(unittest.TestCase):
             preview = import_skills(state, [flat])
             self.assertEqual(len(list(drawer.glob("*/*/SKILL.md"))), 8)
             applied = import_skills(state, [flat], apply=True)
-            self.assertEqual((applied["imported"], applied["staged"]), (0, 2))
+            self.assertEqual((applied["imported"], applied["staged"]), (0, 4))
             self.assertEqual({entry["slug"] for entry in applied["plan"] if "revision" in entry},
-                             {"fill-bucket", "fill-domain"})
+                             {"fill-bucket", "fill-domain", "overflow-bucket", "overflow-domain"})
             self.assertEqual(applied["skipped_existing"], 0)
-            self.assertEqual(
-                {entry["slug"]: entry["conflict"] for entry in applied["plan"] if "conflict" in entry},
-                {
-                    "overflow-bucket": {"reason": "capacity", "scope": "subcategory", "limit": 5},
-                    "overflow-domain": {"reason": "capacity", "scope": "domain", "limit": 6},
-                },
-            )
+            self.assertFalse(any("conflict" in entry for entry in preview["plan"]))
             self.assertEqual(len(list((drawer / "a").glob("*/SKILL.md"))), 4)
             self.assertEqual({p.name for p in drawer.iterdir() if p.is_dir()}, set("abcde"))
             for entry in applied["plan"]:
                 if "revision" in entry:
                     self._approve(state, entry["revision"])
-            self.assertEqual(len(list((drawer / "a").glob("*/SKILL.md"))), 5)
-            self.assertEqual({p.name for p in drawer.iterdir() if p.is_dir()}, set("abcdef"))
+            self.assertEqual(len(list((drawer / "a").glob("*/SKILL.md"))), 6)
+            self.assertEqual({p.name for p in drawer.iterdir() if p.is_dir()}, set("abcdefg"))
+            self.assertEqual(prune_drawer(state, min_score=0)["candidate_count"], 0)
 
     def test_from_script_extracts_structure_and_scopes_drawers(self):
         with tempfile.TemporaryDirectory() as tmp:

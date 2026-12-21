@@ -17,6 +17,7 @@ from .drawer import (
     _format_frontmatter,
     _jaccard,
     _parse_frontmatter,
+    _publish_bundle,
     _terms,
     _validate_slug,
     discover_skills,
@@ -29,6 +30,7 @@ from .drawer import (
 )
 from .graph import SkillGraph
 from .reports import changes, snapshot, stored_snapshots
+from ._platform import IS_LINUX, IS_MACOS, IS_WINDOWS
 from .review_schedule import _systemd_arg
 
 _UNIT_NAME = "skill-drawer-maintain"
@@ -281,18 +283,6 @@ def _consolidate_sprawl_family(state: Path, prefix: str, slugs: list[str], activ
     if len(procedures) != 1 or not next(iter(procedures)):
         return None
 
-    arch.mkdir(parents=True, mode=0o700, exist_ok=True)
-    for m in members:
-        mdir = Path(m["path"]).parent
-        if mdir.exists():
-            shutil.move(str(mdir), str(arch / m["slug"]))
-
-    target_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    refs_dir = target_dir / "references"
-    refs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    for name, text in staged_refs.items():
-        (refs_dir / name).write_text(text, encoding="utf-8")
-
     not_for = DOMAINS.get(dom, {}).get("not_for", "unrelated domains").rstrip(".")
     desc = f"Use when applying `{prefix}` workflows ({len(members)} sub-modes consolidated). Not for {not_for.split(',')[0].lower()}."[:260]
     fm = _format_frontmatter({
@@ -320,7 +310,16 @@ def _consolidate_sprawl_family(state: Path, prefix: str, slugs: list[str], activ
         "- Verify the selected sub-mode's rule or command output before finishing.",
         "",
     ])
-    (target_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+    with _publish_bundle(target_dir, force=prefix in slugs, removed=slugs) as draft:
+        refs_dir = draft / "references"
+        refs_dir.mkdir(mode=0o700)
+        for name, text in staged_refs.items():
+            (refs_dir / name).write_text(text, encoding="utf-8")
+        (draft / "SKILL.md").write_text(skill_md, encoding="utf-8")
+    arch.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for member in members:
+        if member["slug"] != prefix:
+            shutil.move(str(Path(member["path"]).parent), str(arch / member["slug"]))
     return {"prefix": prefix, "consolidated": len(members), "archived_to": str(arch), "target": str(target_dir / "SKILL.md")}
 
 
@@ -333,7 +332,7 @@ def run_maintenance(
     import_new: bool = False,
     watch_dirs: list[Path] | None = None,
     stale_days: int = 45,
-    max_per_subcategory: int = 5,
+    max_per_subcategory: int | None = None,
     min_score: int = 55,
 ) -> dict:
     """Run one periodic skill graph optimization and drift-detection cycle."""
@@ -358,7 +357,7 @@ def run_maintenance(
         active_rows = [dict(r) for r in graph.db.execute("SELECT * FROM skills WHERE status='active'")]
         archived_slugs = {r[0] for r in graph.db.execute("SELECT slug FROM skills WHERE status='archived'")}
         active_by_slug = {r["slug"]: r for r in active_rows}
-        pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
+        pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory or 5)
         protected = {slug for edge in graph.db.execute(
             "SELECT src, dst FROM edges WHERE origin != 'inferred'"
         ) for slug in edge}
@@ -381,6 +380,9 @@ def run_maintenance(
 
     # Step 2: Safe auto-actions when apply=True
     if apply:
+        from .packages import _index
+        managed = _index(state)['packages'].keys()
+        protected.update(managed)
         # Stage watched arrivals; only explicit review can make them active.
         if import_new and effective_watch:
             imp = import_skills(state, effective_watch, apply=True, archived=archived_slugs)
@@ -405,13 +407,15 @@ def run_maintenance(
 
         # 2b. Archive explicitly superseded skills (reversible -> archive/)
         if pathologies["superseded"]:
+            from .discovery import guard_change
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             arch = root / "archive" / f"superseded-{stamp}"
             for item in pathologies["superseded"]:
                 older = active_by_slug.get(item["older"])
-                if older:
+                if older and older['slug'] not in managed:
                     older_dir = Path(older["path"]).parent
                     if older_dir.exists():
+                        guard_change(state, removed=[older["slug"]])
                         arch.mkdir(parents=True, mode=0o700, exist_ok=True)
                         shutil.move(str(older_dir), str(arch / older["slug"]))
                         actions_applied.append({
@@ -423,6 +427,8 @@ def run_maintenance(
         # 2c. Auto-optimize bloated skills (non-destructive offloading to references/ & scripts/)
         for item in pathologies["bloated"]:
             slug = item["slug"]
+            if slug in managed:
+                continue
             if any(a["action"] == "archive_superseded" and a["target"] == slug for a in actions_applied):
                 continue
             try:
@@ -484,7 +490,7 @@ def run_maintenance(
         if apply:
             active_rows = [dict(r) for r in graph.db.execute("SELECT * FROM skills WHERE status='active'")]
         inbox = _scan_knowledge_inbox(state, active_rows)
-        post_pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory)
+        post_pathologies = graph.pathologies(stale_days=stale_days, max_per_subcategory=max_per_subcategory or 5)
 
         # Build prioritized review queue for remaining structural issues
         for item in post_pathologies.get("broken_links", []):
@@ -618,12 +624,72 @@ def configure_schedule(
     install: bool = False,
     remove: bool = False,
 ) -> dict:
-    """Preview, install, or remove a user-level systemd timer for periodic Skill Graph maintenance."""
+    """Preview, install, or remove a periodic maintenance schedule (systemd, launchd, or schtasks)."""
     if install and remove:
         raise ValueError("pass either --install or --remove, not both")
     if not calendar.isprintable() or not calendar.strip() or '%' in calendar:
         raise ValueError('invalid maintenance calendar')
     executable = shutil.which("skill-drawer") or str(Path.home() / ".local/bin/skill-drawer")
+    argv = [executable, "--state", str(state.resolve()), "maintain", "--apply"]
+    for p in (watch_dirs or []):
+        argv.extend(["--watch-dir", str(p.expanduser().resolve())])
+
+    if IS_MACOS:
+        import plistlib
+
+        label = "com.skill-drawer.maintain"
+        plist_path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+        plist_obj = {
+            "Label": label,
+            "ProgramArguments": argv,
+            "StartCalendarInterval": {"Weekday": 0, "Hour": 3, "Minute": 30},
+            "RunAtLoad": False,
+        }
+        plist_xml = plistlib.dumps(plist_obj).decode("utf-8")
+        result = {
+            "backend": "launchd",
+            "unit": label,
+            "calendar": calendar,
+            "command": subprocess.list2cmdline(argv),
+            "plist_path": str(plist_path),
+            "plist_xml": plist_xml,
+            "installed": False,
+            "removed": False,
+        }
+        if remove:
+            subprocess.run(["launchctl", "unload", "-w", str(plist_path)], check=False, capture_output=True)
+            plist_path.unlink(missing_ok=True)
+            result["removed"] = True
+            return result
+        if install:
+            plist_path.parent.mkdir(parents=True, exist_ok=True)
+            plist_path.write_text(plist_xml, encoding="utf-8")
+            subprocess.run(["launchctl", "load", "-w", str(plist_path)], check=True, capture_output=True, text=True)
+            result["installed"] = True
+        return result
+
+    if IS_WINDOWS:
+        task_name = "SkillDrawerMaintain"
+        cmd_str = subprocess.list2cmdline(argv)
+        create_cmd = ["schtasks", "/Create", "/F", "/SC", "WEEKLY", "/D", "SUN", "/ST", "03:30", "/TN", task_name, "/TR", cmd_str]
+        result = {
+            "backend": "schtasks",
+            "unit": task_name,
+            "calendar": calendar,
+            "command": cmd_str,
+            "schtasks_command": subprocess.list2cmdline(create_cmd),
+            "installed": False,
+            "removed": False,
+        }
+        if remove:
+            subprocess.run(["schtasks", "/Delete", "/F", "/TN", task_name], check=False, capture_output=True)
+            result["removed"] = True
+            return result
+        if install:
+            subprocess.run(create_cmd, check=True, capture_output=True, text=True)
+            result["installed"] = True
+        return result
+
     watch_args = " ".join(f"--watch-dir {_systemd_arg(str(p.expanduser().resolve()))}" for p in (watch_dirs or []))
     exec_cmd = f"{_systemd_arg(executable)} --state {_systemd_arg(str(state.resolve()))} maintain --apply"
     if watch_args:
@@ -657,6 +723,7 @@ def configure_schedule(
     tmr_path = unit_dir / f"{_UNIT_NAME}.timer"
 
     result = {
+        "backend": "systemd",
         "unit": _UNIT_NAME,
         "calendar": calendar,
         "command": exec_cmd,
@@ -669,15 +736,19 @@ def configure_schedule(
     }
 
     if remove:
-        subprocess.run(["systemctl", "--user", "disable", "--now", f"{_UNIT_NAME}.timer"], check=False, capture_output=True)
+        if shutil.which("systemctl"):
+            subprocess.run(["systemctl", "--user", "disable", "--now", f"{_UNIT_NAME}.timer"], check=False, capture_output=True)
         for p in (tmr_path, svc_path):
             if p.exists():
                 p.unlink()
-        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, capture_output=True)
+        if shutil.which("systemctl"):
+            subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, capture_output=True)
         result["removed"] = True
         return result
 
     if install:
+        if not IS_LINUX or not shutil.which("systemctl"):
+            raise RuntimeError(f"systemctl not available; run `{exec_cmd}` via cron or your OS scheduler")
         unit_dir.mkdir(parents=True, exist_ok=True)
         svc_path.write_text(service_text, encoding="utf-8")
         tmr_path.write_text(timer_text, encoding="utf-8")
