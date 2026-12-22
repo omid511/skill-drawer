@@ -28,12 +28,7 @@ If you only have 5 skills, a flat `~/.claude/skills` folder works fine. Once you
 
 ## Demo
 
-<div align="center">
-  <a href="https://github.com/omid511/skill-drawer/releases/download/v0.2.0/skill-drawer-demo.mp4">
-    <img alt="Watch the 30-second Skill Drawer demo video" src="assets/demo-poster-v2.png" width="100%" />
-  </a>
-  <p><sub>Click to watch the 30-second demo (<a href="https://github.com/omid511/skill-drawer/releases/download/v0.2.0/skill-drawer-demo.mp4">MP4, 8.9 MB</a>)</sub></p>
-</div>
+https://github.com/user-attachments/assets/84421d30-bac9-497f-b113-5174af611a61
 
 ## Install
 
