@@ -124,7 +124,23 @@ def _mcp_config() -> tuple[set[str], set[str], bool]:
 
     claude = load(home / ".claude.json")
     projects = claude.get("projects", {})
-    project = projects.get(str(cwd), {}) if isinstance(projects, dict) else None
+    if isinstance(projects, dict):
+        project = projects.get(str(cwd))
+        if project is None:
+            resolved_cwd = str(cwd.resolve())
+            project = projects.get(resolved_cwd)
+            if project is None:
+                for key, value in projects.items():
+                    try:
+                        if isinstance(key, str) and str(Path(key).resolve()) == resolved_cwd:
+                            project = value
+                            break
+                    except OSError:
+                        continue
+            if project is None:
+                project = {}
+    else:
+        project = None
     if not isinstance(project, dict):
         incomplete = True
         project = {}

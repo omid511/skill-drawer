@@ -35,7 +35,8 @@ class BundleAuditTests(unittest.TestCase):
         self.file('new/references/ghp_fixture-sensitive-filename.md', 'su\u202edo true\n')
         self.file('unrelated.txt', 'sudo true\n')
         rows = package_audit.scan(rec, None)
-        self.assertEqual({(r['path'], r['line'], r['rule']) for r in rows}, {
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        expected_rows = {
             ('SKILL.md', 4, 'instruction override'),
             ('SKILL.md', 5, 'hidden Unicode'),
             ('SKILL.md', 5, 'privilege'),
@@ -44,11 +45,13 @@ class BundleAuditTests(unittest.TestCase):
             ('references/nested/check.md', 4, 'credential'),
             ('references/task.PS1', 1, 'scripts or executables present'),
             ('scripts/helper', 1, 'scripts or executables present'),
-            ('bin/launcher', 1, 'scripts or executables present'),
             ('bin/runner', 1, 'scripts or executables present'),
             ('references/[redacted]', 1, 'hidden Unicode'),
             ('references/[redacted]', 1, 'privilege'),
-        })
+        }
+        if HAS_POSIX_PERMS:
+            expected_rows.add(('bin/launcher', 1, 'scripts or executables present'))
+        self.assertEqual({(r['path'], r['line'], r['rule']) for r in rows}, expected_rows)
         for value in ('fixture-sensitive-value', 'fixture-sensitive-filename', 'example.invalid', 'safe-example'):
             self.assertNotIn(value, json.dumps(rows))
 

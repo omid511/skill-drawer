@@ -158,8 +158,9 @@ class Packages(unittest.TestCase):
             report = self.cli('doctor', '--skill', 'main', status=1)
             self.assertEqual(report['failed'], ['sample: missing env SKDR_EXAMPLE_KEY'])
             self.assertEqual(set(report['requirements']), {'sample', 'main'})
+            import shlex
             command = self.cli('resolve', 'sample', '--format', 'json')['loaded'][0]['check_command']
-            self.assertIn(f'--state {self.state} doctor --skill sample', command)
+            self.assertIn(f'--state {shlex.quote(str(self.state.resolve()))} doctor --skill sample', command)
         with patch.dict(os.environ, SKDR_EXAMPLE_KEY='private-value'):
             report = self.cli('doctor', '--skill', 'main')
             self.assertEqual(report['requirements']['sample'][0]['status'], 'ready')

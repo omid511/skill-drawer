@@ -663,7 +663,7 @@ def find_broken_links(record: SkillRecord) -> dict[str, list[str]]:
     if skill_dir.is_dir():
         for entry in skill_dir.rglob("*"):
             if entry.is_symlink() and not entry.exists():
-                dangling.add(str(entry.relative_to(skill_dir)))
+                dangling.add(entry.relative_to(skill_dir).as_posix())
 
     files_to_scan: list[tuple[Path, str]] = [(record.path, record.body)]
     for sub in ("references", "reference"):
@@ -686,7 +686,7 @@ def find_broken_links(record: SkillRecord) -> dict[str, list[str]]:
                 target = (source_file.parent / ref).resolve(strict=False)
                 in_bundle = target == skill_dir or skill_dir in target.parents
                 exists = target.exists()
-            label = ref if is_root else f"{source_file.relative_to(skill_dir)} -> {ref}"
+            label = ref if is_root else f"{source_file.relative_to(skill_dir).as_posix()} -> {ref}"
             if not in_bundle:
                 escaping.add(label)
             elif not exists:

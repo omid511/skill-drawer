@@ -216,11 +216,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(report["conflicts"], [])
         rule_text = (gemini / "rules/skill-drawer-navigation.md").read_text(encoding="utf-8")
         self.assertIn("mismatched", rule_text)
-        self.assertIn(f"`{self.exe} --state {self.state} find '<topic>'`", rule_text)
+        import shlex
+        cmd_prefix = f"{shlex.quote(str(self.exe))} --state {shlex.quote(str(self.state.resolve()))}"
+        self.assertIn(f"`{cmd_prefix} find '<topic>'`", rule_text)
         router_text = (gemini / "skills/skill-drawer/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Check preflight fit.", router_text)
         self.assertIn("Multi-stage work:", router_text)
-        self.assertIn(f"{self.exe} --state {self.state} find '<topic>'", router_text)
+        self.assertIn(f"{cmd_prefix} find '<topic>'", router_text)
 
     def test_default_state_dir_prefers_skill_drawer_unless_legacy_ig_sync_exists(self) -> None:
         fresh_xdg = self.home / "fresh-state"

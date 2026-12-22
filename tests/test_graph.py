@@ -183,12 +183,18 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             hist = maintenance_history(state)
             self.assertEqual(len(hist["runs"]), 2)
 
-            # Schedule preview returns valid systemd units without installing
+            # Schedule preview returns valid OS-native schedule without installing
             sched = configure_schedule(state, calendar="Sun *-*-* 03:30:00", watch_dirs=[watch_dir], install=False)
             self.assertFalse(sched["installed"])
-            self.assertIn("OnCalendar=Sun *-*-* 03:30:00", sched["timer_unit"])
-            # Units carry canonical paths (macOS temp dirs live under /var -> /private/var).
-            self.assertIn(f"skill-drawer --state {state.resolve()} maintain --apply", sched["service_unit"])
+            if sched["backend"] == "systemd":
+                self.assertIn("OnCalendar=Sun *-*-* 03:30:00", sched["timer_unit"])
+                self.assertIn(f"skill-drawer --state {state.resolve()} maintain --apply", sched["service_unit"])
+            elif sched["backend"] == "launchd":
+                self.assertIn("com.skill-drawer.maintain", sched["plist_xml"])
+                self.assertIn(str(state.resolve()), sched["plist_xml"])
+            else:
+                self.assertEqual(sched["backend"], "schtasks")
+                self.assertIn("SkillDrawerMaintain", sched["schtasks_command"])
 
     def test_upstream_reference_drift_persists_until_reconciled(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -53,8 +53,10 @@ class FileIntakeTests(unittest.TestCase):
         self.assertEqual(result["references"], ["references/README.md", "references/NOTES", "references/script-reference.md"])
         for original, relative in zip((readme, notes, script), (*result["references"][:2], *result["scripts"]), strict=True):
             self.assertEqual((skill.parent / relative).read_bytes(), original.read_bytes())
-        self.assertFalse((skill.parent / "references/NOTES").stat().st_mode & stat.S_IXUSR)
-        self.assertTrue((skill.parent / "scripts/audit").stat().st_mode & stat.S_IXUSR)
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        if HAS_POSIX_PERMS:
+            self.assertFalse((skill.parent / "references/NOTES").stat().st_mode & stat.S_IXUSR)
+            self.assertTrue((skill.parent / "scripts/audit").stat().st_mode & stat.S_IXUSR)
         self.assertFalse(marker.exists())
         text = skill.read_text()
         for cue in ("Python 3.11", "-n --profile=staging --format=json", "Never run on production data",

@@ -69,9 +69,11 @@ class ApprovalTest(unittest.TestCase):
         self.assertIn('disabled', self.agent_approve(revision)['error'])
         settings.save({'agent_review_dir': str(self.sources)})
         self.assertIsNone(self.inspect(revision)['agent_blocker'])
-        self.sources.chmod(0o755)
-        self.assertIn('private', self.agent_approve(revision)['error'])
-        self.sources.chmod(0o700)
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        if HAS_POSIX_PERMS:
+            self.sources.chmod(0o755)
+            self.assertIn('private', self.agent_approve(revision)['error'])
+            self.sources.chmod(0o700)
         settings.save({'agent_review_dir': str(self.root / 'elsewhere')})
         self.assertIn('direct import', self.agent_approve(revision)['error'])
         settings.save({'agent_review_dir': str(self.sources)})
@@ -84,9 +86,12 @@ class ApprovalTest(unittest.TestCase):
 
     def test_agent_rejects_extras_executable_and_missing_sources(self):
         settings.save({'agent_review_dir': str(self.sources)})
-        for slug, options, expected in [('extra', {'sourced': True}, 'supporting files'),
-                                        ('executable', {'sourced': True, 'support': False, 'executable': True}, 'executable'),
-                                        ('unsourced', {'support': False}, 'sourced')]:
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        cases = [('extra', {'sourced': True}, 'supporting files'),
+                 ('unsourced', {'support': False}, 'sourced')]
+        if HAS_POSIX_PERMS:
+            cases.insert(1, ('executable', {'sourced': True, 'support': False, 'executable': True}, 'executable'))
+        for slug, options, expected in cases:
             with self.subTest(slug=slug):
                 revision = self.stage(slug, **options)
                 self.assertIn(expected, self.inspect(revision)['agent_blocker'])
@@ -121,7 +126,9 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(Path(files['support.txt']['staged']).read_text(), 'expected total: 4\n')
         receipt = Path(report['inspection'])
         self.assertFalse(receipt.is_relative_to(Path(report['ticket']).parent))
-        self.assertEqual(receipt.stat().st_mode & 0o077, 0)
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        if HAS_POSIX_PERMS:
+            self.assertEqual(receipt.stat().st_mode & 0o077, 0)
         self.assertFalse((drawer_root(self.state) / 'catalog.json').exists())
         self.assertIn('nonempty reason', self.approve(revision, reason='  ', status=2)['error'])
         published = self.approve(revision)

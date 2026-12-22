@@ -42,6 +42,9 @@ def _read_reference(bundle: int | Path, path: str) -> tuple[bytes, bool]:
         target = assert_no_symlink_ancestors(bundle.joinpath(*path.split("/")))
         stream, _ = open_regular_nofollow(target)
         with stream as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return b"", False
             data = source.read(_SCAN_BYTES + 1)
     else:
         *dirs, name = path.split("/")

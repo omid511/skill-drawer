@@ -139,7 +139,7 @@ def scan(rec: SkillRecord, old: SkillRecord | None) -> list[dict]:
         limit = min(_MAX_FILE_BYTES, bytes_left)
         try:
             data, mode = _read(parent, name, limit)
-        except OSError:
+        except (OSError, ValueError):
             add(relative, 1, 'scan incomplete', reason='unreadable file')
             return None
         if inspect and (mode & 0o111 or relative.startswith('scripts/')

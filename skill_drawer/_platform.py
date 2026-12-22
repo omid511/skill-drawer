@@ -169,8 +169,11 @@ def is_linked(path: Path) -> bool:
 
 
 def system_canonical(path: Path) -> Path:
-    """Absolute path with only trusted system links expanded, for O_NOFOLLOW walks."""
-    return _walk_links(path)[0]
+    """Absolute path with only trusted system links (and Windows 8.3 names) expanded."""
+    canonical, link = _walk_links(path)
+    if IS_WINDOWS and link is None:
+        return Path(os.path.realpath(canonical))
+    return canonical
 
 
 def open_regular_nofollow(path: Path):

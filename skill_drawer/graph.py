@@ -1729,7 +1729,7 @@ def format_resolved_markdown(payload: dict, *, compact: bool = False) -> str:
                 lines.append(f"{len(sk[key])} {key} in bundle; list only if needed.")
                 continue
             for path in sk[key]:
-                name = str(Path(path).relative_to(base)) if base is not None else path
+                name = Path(path).relative_to(base).as_posix() if base is not None else path
                 if key == "references" and re.search(
                     rf"(?<![\w./-]){re.escape(name)}(?![\w/-]|\.\w)", sk["body"],
                 ):

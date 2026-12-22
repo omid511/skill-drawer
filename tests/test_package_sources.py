@@ -47,12 +47,14 @@ class PackageSourcesTest(unittest.TestCase):
         (parent / '.env').write_text('private')
         (root / 'unrelated.txt').write_text('not part of any bundle')
 
+        from skill_drawer._platform import HAS_POSIX_PERMS, system_canonical
         canonical, version, bundles = sources.fetch(str(root), self.dest)
-        self.assertEqual(canonical, str(root))
+        self.assertEqual(Path(canonical), system_canonical(root))
         self.assertEqual([path.relative_to(self.dest).as_posix() for path in bundles],
                          ['source/.agents/skills/zebra', 'source/examples/alpha'])
         self.assertEqual((bundles[0] / 'SKILL.md').read_bytes(), MARKDOWN)
-        self.assertEqual((bundles[1] / 'execute.sh').stat().st_mode & 0o111, 0o111)
+        if HAS_POSIX_PERMS:
+            self.assertEqual((bundles[1] / 'execute.sh').stat().st_mode & 0o111, 0o111)
         self.assertFalse((bundles[1] / '.env').exists())
         self.assertFalse((self.dest / 'source/unrelated.txt').exists())
         replay = self.root / 'replay'
@@ -175,7 +177,9 @@ class PackageSourcesTest(unittest.TestCase):
         with patch.object(sources, '_download', side_effect=download):
             _, _, (bundle,) = sources.fetch('skills.sh/team/repo/one', self.dest)
             self.assertEqual((bundle / 'tool.sh').read_bytes(), b'echo hello')
-            self.assertTrue((bundle / 'tool.sh').stat().st_mode & 0o100)
+            from skill_drawer._platform import HAS_POSIX_PERMS
+            if HAS_POSIX_PERMS:
+                self.assertTrue((bundle / 'tool.sh').stat().st_mode & 0o100)
             copy = self.root / 'copy'
             copy.mkdir()
             files.clear()  # No raw file is available; both verified blobs must come from the prior bundle.
