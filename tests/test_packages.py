@@ -307,7 +307,7 @@ class Packages(unittest.TestCase):
     def policy(self, source, mode, extra=''):
         path = self.root / 'config/skill-drawer/trust.toml'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f'[sources."{source}"]\nmode = "{mode}"\n{extra}')
+        path.write_text(f'[sources.{json.dumps(str(source))}]\nmode = {json.dumps(mode)}\n{extra}', encoding='utf-8')
         return path
 
     def test_rewritten_update_preserves_local_choices_and_rechecks_retrieval(self):
@@ -395,7 +395,11 @@ class Packages(unittest.TestCase):
         signature.write_bytes(subprocess.check_output(
             ['ssh-keygen', '-Y', 'sign', '-q', '-n', 'skill-drawer', '-f', key], input=output.getvalue().encode()))
         public = key.with_suffix('.pub').read_text().strip()
-        self.policy(self.source, 'review', f'publisher = "team"\nkey = "{public}"\nsignature = "{signature}"\n')
+        self.policy(
+            self.source,
+            'review',
+            f'publisher = "team"\nkey = {json.dumps(public)}\nsignature = {json.dumps(str(signature))}\n',
+        )
         item = self.cli('add', self.source)['skills'][0]
         self.assertTrue(item['trust'][0]['verified'])
         self.approve(item)
