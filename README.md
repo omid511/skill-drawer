@@ -10,6 +10,7 @@
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green.svg" /></a>
   </p>
   <p>
+    <a href="#demo">Demo</a> &middot;
     <a href="#install">Install</a> &middot;
     <a href="#benchmarks">Benchmarks</a> &middot;
     <a href="#how-it-works">How It Works</a> &middot;
@@ -24,6 +25,15 @@
 If you only have 5 skills, a flat `~/.claude/skills` folder works fine. Once your library grows to **50, 100, or 200+ skills**, listing every skill in every system prompt burns thousands of always-loaded tokens before the task even starts, degrades routing accuracy, and overwrites your local edits whenever you re-copy upstream guides.
 
 **Skill Drawer** (`skdr`) stores your full library in a local SQLite Skill Graph outside the prompt, exposes a compact domain-level Tier-0 index, hydrates only the **1 or 2 guides** a task needs within a strict token budget, and tracks upstream sections without clobbering your own rules.
+
+## Demo
+
+<div align="center">
+  <a href="https://github.com/omid511/skill-drawer/releases/download/v0.2.0/skill-drawer-demo.mp4">
+    <img alt="Watch the 30-second Skill Drawer demo video" src="assets/demo-poster.png" width="100%" />
+  </a>
+  <p><sub>Click to watch the 30-second demo (<a href="https://github.com/omid511/skill-drawer/releases/download/v0.2.0/skill-drawer-demo.mp4">MP4, 9.1 MB</a>)</sub></p>
+</div>
 
 ## Install
 
