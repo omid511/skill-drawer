@@ -1,5 +1,7 @@
 <div align="center">
-  <img alt="Skill Drawer: Give your agent hundreds of skills without filling its context window." src="assets/hero-banner.png" width="100%" />
+  <a href="#demo">
+    <img alt="Skill Drawer: Your agent has 100 skills. This task needs two. Watch the 30-second demo." src="assets/hero-banner-v2.png" width="100%" />
+  </a>
   <br />
   <br />
   <p>
