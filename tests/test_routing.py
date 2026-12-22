@@ -352,7 +352,9 @@ class RoutingTests(unittest.TestCase):
         saved = self.cli('feedback', '-', '--irrelevant', 'browser-guide', '--missing', 'video', stdin=self.wrapped)
         self.assertFalse(saved['passed'])
         path = Path(saved['saved'])
-        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        if HAS_POSIX_PERMS:
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
         self.assertEqual(json.loads(path.read_text())[saved['id']]['task'], self.task)
         failed = self.cli('feedback', '--check', status=1)
         self.assertEqual(failed['failed'], [saved['id']])

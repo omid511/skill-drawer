@@ -42,6 +42,13 @@ def _version(name: str, selected: str) -> tuple[int, ...] | None:
         if name not in _SYSTEM_RUNTIMES:
             return None
         if IS_WINDOWS:
+            trusted_roots = [
+                Path(os.environ[k]).resolve()
+                for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)")
+                if os.environ.get(k)
+            ]
+            if not any(target.is_relative_to(root) for root in trusted_roots):
+                return None
             output = subprocess.run(
                 [str(target), "version" if name == "go" else "--version"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

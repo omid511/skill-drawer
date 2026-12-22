@@ -63,7 +63,7 @@ class FileIntakeTests(unittest.TestCase):
                     "Verify the JSON row count against the manifest", "Never pass --apply without approval", "line 7"):
             self.assertIn(cue, text)
         self.assertNotIn("--help", text)
-        self.assertIn("Troubleshooting: lines 13–14", (skill.parent / "references/script-reference.md").read_text())
+        self.assertIn("Troubleshooting: lines 13–14", (skill.parent / "references/script-reference.md").read_text(encoding="utf-8"))
 
     def test_collisions_fail_before_replacing_existing_bundle(self):
         original = self.source("original/check.sh", b"#!/bin/sh\n# Verify the report.\n")

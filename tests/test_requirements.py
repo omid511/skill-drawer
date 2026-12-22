@@ -17,12 +17,17 @@ class RequirementsTest(unittest.TestCase):
         self.home = Path(directory.name)
         self.project = self.home / "project"
         self.project.mkdir()
-        self.enterContext(patch.dict(os.environ, {"PATH": str(self.home), "HOME": str(self.home)}, clear=True))
+        from skill_drawer._platform import IS_WINDOWS
+        env = {"PATH": str(self.home), "HOME": str(self.home)}
+        if IS_WINDOWS:
+            env.update({"USERPROFILE": str(self.home), "PATHEXT": ".EXE;.CMD;.BAT"})
+        self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.object(requirements.Path, "cwd", return_value=self.project))
         self.run_probe = self.enterContext(patch.object(requirements.subprocess, "run", side_effect=AssertionError("unexpected execution")))
 
     def executable(self, name):
-        path = self.home / name
+        from skill_drawer._platform import IS_WINDOWS
+        path = self.home / (f"{name}.cmd" if IS_WINDOWS and "." not in name else name)
         path.touch()
         path.chmod(0o700)
         return path
@@ -67,7 +72,9 @@ requires-files: [~/local.conf, ~/folder.conf, ~/absent.conf]
 
     @unittest.skipUnless(sys.executable, "no interpreter path")
     def test_minimum_uses_current_python_but_never_path_shadow(self):
-        (self.home / "python3").symlink_to(sys.executable)
+        from skill_drawer._platform import IS_WINDOWS
+        py_link = self.home / ("python3.exe" if IS_WINDOWS else "python3")
+        py_link.symlink_to(sys.executable)
         self.executable("node")
         self.executable("other-runtime")
         major, minor = sys.version_info[:2]
@@ -77,7 +84,7 @@ requires-files: [~/local.conf, ~/folder.conf, ~/absent.conf]
         ]})
         self.assertEqual([r["status"] for r in rows], ["ready", "missing", "unverified", "unverified", "missing"])
         self.assertEqual(rows[1]["reason"], "version-mismatch")
-        (self.home / "python3").unlink()
+        py_link.unlink()
         self.executable("python3")
         self.assertEqual(requirements.check({"requires-runtimes": ["python3>=1.0"]})[0]["status"], "unverified")
         self.run_probe.assert_not_called()

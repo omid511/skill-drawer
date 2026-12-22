@@ -47,9 +47,9 @@ class PackageSourcesTest(unittest.TestCase):
         (parent / '.env').write_text('private')
         (root / 'unrelated.txt').write_text('not part of any bundle')
 
-        from skill_drawer._platform import HAS_POSIX_PERMS, system_canonical
+        from skill_drawer._platform import HAS_POSIX_PERMS
         canonical, version, bundles = sources.fetch(str(root), self.dest)
-        self.assertEqual(Path(canonical), system_canonical(root))
+        self.assertEqual(canonical, str(root))
         self.assertEqual([path.relative_to(self.dest).as_posix() for path in bundles],
                          ['source/.agents/skills/zebra', 'source/examples/alpha'])
         self.assertEqual((bundles[0] / 'SKILL.md').read_bytes(), MARKDOWN)

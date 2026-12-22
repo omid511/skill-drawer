@@ -217,7 +217,7 @@ class IntegrationTests(unittest.TestCase):
         rule_text = (gemini / "rules/skill-drawer-navigation.md").read_text(encoding="utf-8")
         self.assertIn("mismatched", rule_text)
         import shlex
-        cmd_prefix = f"{shlex.quote(str(self.exe))} --state {shlex.quote(str(self.state.resolve()))}"
+        cmd_prefix = f"{shlex.quote(str(self.exe))} --state {shlex.quote(str(self.state))}"
         self.assertIn(f"`{cmd_prefix} find '<topic>'`", rule_text)
         router_text = (gemini / "skills/skill-drawer/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Check preflight fit.", router_text)

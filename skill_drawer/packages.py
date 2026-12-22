@@ -235,7 +235,7 @@ def activated(state, ticket):
 
 
 def _guide(bundle):
-    return (bundle / 'SKILL.md').read_bytes().decode('utf-8-sig')
+    return (bundle / 'SKILL.md').read_bytes().decode('utf-8-sig').replace('\r\n', '\n')
 
 
 def _slug(text):
@@ -310,7 +310,7 @@ def _prepare(bundle, edge, slug, description, dest):
         raw = '---\n' + _format_frontmatter(fields)[4:-3] + header.lstrip('\r\n') + '---' + rest
     else:
         raw = _format_frontmatter(fields) + '\n\n' + body
-    (dest / 'SKILL.md').write_text(raw, encoding='utf-8')
+    (dest / 'SKILL.md').write_text(raw.replace('\r\n', '\n'), encoding='utf-8', newline='\n')
     return dest
 
 
@@ -497,7 +497,7 @@ def _merge_bundle(base, draft, incoming):
             values = [(d / name).read_bytes() for d in (base, draft, incoming)]
             if any(b'\0' in v or v.count(b'\n') > 20000 for v in values):
                 raise ValueError(f'conflicting binary or large file: {name}')
-            path.write_bytes(merge_text(*(v.decode() for v in values)).encode())
+            path.write_bytes(merge_text(*(v.decode().replace('\r\n', '\n') for v in values)).encode())
         else:
             raise ValueError(f'conflicting changes to {name}')
     for name in sorted(before.keys() - after.keys(), reverse=True):

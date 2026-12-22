@@ -234,7 +234,9 @@ class Packages(unittest.TestCase):
         self.source.rename(self.root / 'unavailable')
         new = self.approve(self.cli('install', lock)['skills'][0])
         self.assertEqual(path.read_bytes(), new.read_bytes())
-        self.assertEqual((new.parent / 'tool.sh').stat().st_mode & 0o111, 0o100)
+        from skill_drawer._platform import HAS_POSIX_PERMS
+        if HAS_POSIX_PERMS:
+            self.assertEqual((new.parent / 'tool.sh').stat().st_mode & 0o111, 0o100)
         self.assertFalse(self.cli('restore', lock)['skills'])
         next((self.root / 'skills.lock.json.d').glob('*/SKILL.md')).write_text('tampered')
         self.state = self.root / 'another'

@@ -8,6 +8,7 @@ from time import monotonic
 import tomllib
 
 from . import settings, staging
+from ._platform import HAS_POSIX_PERMS
 
 
 _LIMIT = 16384
@@ -20,7 +21,7 @@ def policies():
     except FileNotFoundError:
         return {}
     with stream:
-        if mode & 0o022:
+        if HAS_POSIX_PERMS and mode & 0o022:
             raise ValueError('trust.toml must not be writable by group or others')
         data = tomllib.load(stream)
     sources = data.get('sources', {})
