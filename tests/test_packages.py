@@ -363,14 +363,14 @@ class Packages(unittest.TestCase):
         path = self.approve(self.cli('add', self.source, '--section', 'Verify')['skills'][0])
         self.policy(self.source, 'auto-text')
         self.guide.write_text(self.original.replace('Count rows.', 'Count unique rows.').replace(
-            'description:', 'permissions: admin\ndescription:'))
+            'description:', 'permissions: fixture-perm-secret\ndescription:'))
         (self.source / 'hook.sh').write_text('#!/bin/sh\nsudo run\n')
         update = self.cli('update', 'sample')['skills'][0]
         check = self.cli('review', '--inspect', update['revision'])
         findings = {(r['path'], r['line'], r['rule']) for r in check['findings']}
         self.assertIn(('SKILL.md', 3, 'changed permissions'), findings)
         self.assertIn(('hook.sh', 2, 'privilege'), findings)
-        self.assertNotIn('admin', json.dumps(check['findings']))
+        self.assertNotIn('fixture-perm-secret', json.dumps(check['findings']))
         self.assertIn('Count rows.', path.read_text())
 
     def test_review_overrides_flag_and_revocation_blocks_pending_approval(self):
