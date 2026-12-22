@@ -32,6 +32,27 @@ class PlatformHelperTests(unittest.TestCase):
                 self.skipTest("symlinks unavailable in this environment")
             with self.assertRaises(OSError):
                 _platform.assert_no_symlink_ancestors(link_dir / "file.md")
+            self.assertTrue(_platform.is_linked(link_dir / "file.md"))
+            self.assertFalse(_platform.is_linked(real_dir / "file.md"))
+
+    def test_trusted_root_system_link_allowed_while_deeper_links_rejected(self) -> None:
+        with TemporaryDirectory() as tmp:
+            real_dir = Path(tmp) / "real"
+            real_dir.mkdir()
+            link_dir = Path(tmp) / "link"
+            try:
+                link_dir.symlink_to(real_dir, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable in this environment")
+            # Deep user-created symlinks are never trusted system links.
+            self.assertFalse(_platform.is_trusted_system_link(link_dir))
+            # Simulated root-level link (like macOS /var -> /private/var) is expanded safely.
+            orig = _platform.is_trusted_system_link
+            canon_link = _platform.system_canonical(link_dir.parent) / link_dir.name
+            with patch.object(_platform, "is_trusted_system_link",
+                              side_effect=lambda p, info=None: Path(p) in {link_dir, canon_link} or orig(p, info)):
+                self.assertFalse(_platform.is_linked(link_dir / "sub"))
+                self.assertEqual(_platform.system_canonical(link_dir / "sub"), real_dir.resolve() / "sub")
 
     def test_windows_env_path_fallbacks_honor_xdg_first(self) -> None:
         with TemporaryDirectory() as tmp:

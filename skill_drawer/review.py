@@ -10,7 +10,7 @@ import re
 import time
 
 from . import settings
-from ._platform import file_lock
+from ._platform import file_lock, is_linked
 from .cortex_queue import _Jobs, _activated, _approved_guides, _check_target, _declares_conflict, _procedure, _script_guide
 from .drawer import DOMAINS, _terms, discover_skills, drawer_root, load_skill_file
 from .evidence import current as evidence_current
@@ -64,7 +64,7 @@ def _inventory(state: Path, previous: dict, *, persist: bool = False):
     guides = {r.slug: r for r in records}
     if len(guides) != len(records):
         raise ValueError('duplicate guide slugs; resolve before review')
-    if any(r.path.is_symlink() or r.path.resolve() != r.path.absolute() for r in records):
+    if any(r.path.is_symlink() or is_linked(r.path) for r in records):
         raise ValueError('linked guide in managed library')
     rows = {r.slug: dict(slug=r.slug, description=r.description, path=str(r.path), domain=r.domain,
                          subcategory=r.subcategory, sources_json=json.dumps(r.sources)) for r in records}

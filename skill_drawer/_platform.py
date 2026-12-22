@@ -95,6 +95,84 @@ def data_home() -> Path:
     return Path.home() / ".local" / "share"
 
 
+_LINK_REPARSE_TAGS = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
+def _is_link(info: os.stat_result) -> bool:
+    """True for symlinks, and for NTFS junctions/symlinks on Windows."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return IS_WINDOWS and getattr(info, "st_reparse_tag", 0) in _LINK_REPARSE_TAGS
+
+
+def is_trusted_system_link(path: Path, info: os.stat_result | None = None) -> bool:
+    """Accept root-owned links directly under the filesystem root.
+
+    macOS serves temp and config trees through ``/var -> /private/var``,
+    ``/tmp -> /private/tmp`` and ``/etc -> /private/etc``; image-based Linux
+    distributions do the same with ``/home``. Only root can create these, and
+    nothing in this package or its tests writes to ``/``, so they cannot be
+    planted by the user. Every deeper link stays rejected.
+    """
+    if not HAS_POSIX_PERMS:
+        return False
+    path = Path(path)
+    if path.parent != Path(path.anchor) or path == path.parent:
+        return False
+    if info is None:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return False
+    return stat.S_ISLNK(info.st_mode) and info.st_uid == 0
+
+
+def _walk_links(path: Path) -> tuple[Path, Path | None]:
+    """Return (system-canonical absolute path, first user-controlled link or None)."""
+    absolute = Path(path).absolute()
+    if ".." in absolute.parts:
+        return absolute, absolute
+    current = Path(absolute.anchor)
+    parts = absolute.parts[1:]
+    for index, part in enumerate(parts):
+        candidate = current / part
+        try:
+            info = os.lstat(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            return candidate.joinpath(*parts[index + 1:]), None
+        if is_trusted_system_link(candidate, info):
+            current = Path(os.path.realpath(candidate))
+            continue
+        if _is_link(info):
+            return candidate.joinpath(*parts[index + 1:]), candidate
+        current = candidate
+    return current, None
+
+
+def linked_component(path: Path) -> Path | None:
+    """Return the first user-controlled link (or parent traversal) in ``path``.
+
+    Unlike ``path.resolve() != path.absolute()``, this ignores aliases that are
+    not links (Windows 8.3 short names such as ``RUNNER~1``) and trusted
+    root-level system links (macOS ``/var``), while still catching every
+    symlink or junction a user could plant inside a managed tree.
+    """
+    return _walk_links(path)[1]
+
+
+def is_linked(path: Path) -> bool:
+    """True if any component of ``path`` is a user-controlled link or ``..``."""
+    return linked_component(path) is not None
+
+
+def system_canonical(path: Path) -> Path:
+    """Absolute path with only trusted system links expanded, for O_NOFOLLOW walks."""
+    return _walk_links(path)[0]
+
+
 def open_regular_nofollow(path: Path):
     """Open a regular file without following symlinks; returns (binary_stream, st_mode)."""
     if not IS_WINDOWS and hasattr(os, "O_NOFOLLOW"):
@@ -112,7 +190,7 @@ def open_regular_nofollow(path: Path):
     info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"not a regular file: {path}")
-    if path.resolve() != path.absolute():
+    if is_linked(path):
         raise ValueError(f"linked file path: {path}")
     stream = path.open("rb")
     try:
@@ -130,12 +208,10 @@ def assert_no_symlink_ancestors(path: Path) -> Path:
     absolute = Path(path).absolute()
     if ".." in absolute.parts:
         raise OSError("parent traversal")
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        info = os.lstat(current)
-        if stat.S_ISLNK(info.st_mode):
-            raise OSError(f"symlink in path: {current}")
+    canonical, link = _walk_links(absolute)
+    if link is not None:
+        raise OSError(f"symlink in path: {link}")
+    os.lstat(canonical)  # preserve FileNotFoundError for missing paths
     return absolute
 
 

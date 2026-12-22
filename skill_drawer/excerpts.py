@@ -8,7 +8,7 @@ import re
 import stat
 from pathlib import Path
 
-from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow
+from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow, system_canonical
 from .drawer import SkillRecord, _terms
 
 _REFERENCE = re.compile(
@@ -95,7 +95,7 @@ def excerpts(rec: SkillRecord, words: set[str]) -> list[dict]:
     candidates = []
     try:
         bundle: int | Path = (
-            _open_dir(rec.path.parent.absolute().parts)
+            _open_dir(system_canonical(rec.path.parent).parts)
             if HAS_DIR_FD
             else assert_no_symlink_ancestors(rec.path.parent)
         )

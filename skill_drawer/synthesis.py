@@ -7,6 +7,7 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 
+from ._platform import is_linked
 from . import settings
 from .alignment import align, preserves_instruction
 from .drawer import (_LINE_WARN, _TOKEN_WARN, _format_frontmatter, _parse_frontmatter, _publish_bundle,
@@ -80,7 +81,7 @@ def synthesize(state: Path, slug: str, reports: list[dict], *, review: dict | No
     rec = matches[0]
     directory = rec.path.parent
     if (directory.parents[2] != root / 'drawers' or directory.name != slug
-            or directory.resolve() != directory.absolute() or rec.path.is_symlink()):
+            or is_linked(directory) or rec.path.is_symlink()):
         raise ValueError('expected an unlinked managed guide')
     original = rec.path.read_bytes()
     if original.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n') != rec.raw:
@@ -253,7 +254,7 @@ def synthesize_from_source(
     rec = matches[0]
     directory = rec.path.parent
     if (directory.parents[2] != root / 'drawers' or directory.name != slug
-            or directory.resolve() != directory.absolute() or rec.path.is_symlink()):
+            or is_linked(directory) or rec.path.is_symlink()):
         raise ValueError('expected an unlinked managed guide')
 
     if into_ref is not None:

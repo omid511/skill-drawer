@@ -438,7 +438,9 @@ class Packages(unittest.TestCase):
         other = self.root / 'other'
         other.mkdir()
         guide = other / 'SKILL.md'
-        guide.write_text(self.original.replace('name: sample', 'name: zebra'))
+        guide.write_text(
+            self.original.replace('name: sample', 'name: zebra').replace('exported CSV totals', 'exported JSON receipts')
+        )
         self.approve(self.cli('add', other)['skills'][0])
         self.source.rename(self.root / 'missing')
         guide.write_text(guide.read_text().replace('Archive.', 'Save receipts.'))

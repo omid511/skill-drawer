@@ -6,6 +6,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from ._platform import is_linked
 from .drawer import SkillRecord
 from .evidence import _Evidence, staged_current
 from .staging import _bundle, _json, _open_regular
@@ -16,7 +17,8 @@ def _report_digest(entry: dict) -> str:
 
 
 def _file_digest(path: Path) -> str:
-    if path.resolve(strict=True) != path:
+    path.resolve(strict=True)  # missing sources still raise FileNotFoundError
+    if not path.is_absolute() or is_linked(path):
         raise ValueError("intake source is linked")
     stream, _ = _open_regular(path)
     with stream:

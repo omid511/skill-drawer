@@ -49,7 +49,8 @@ class ExcerptTests(unittest.TestCase):
         (self.root / "references/link.md").symlink_to(outside)
         (self.root / "references/dir").symlink_to(outside.parent, target_is_directory=True)
         os.link(ledger, self.root / "references/alias.md")
-        os.mkfifo(self.root / "references/pipe.md")
+        if hasattr(os, "mkfifo"):  # Windows has no named pipes on the filesystem
+            os.mkfifo(self.root / "references/pipe.md")
         rec = self.record(
             "`references/sources.md` `references/nested/Synthesis.MD` `references/projects.md` "
             "`references/link.md` `references/dir/guide.md` `references/alias.md` `references/pipe.md`"

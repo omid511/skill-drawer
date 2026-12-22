@@ -230,7 +230,13 @@ def _omitted(name):
     return name in _OMIT or Path(name).suffix.lower() in {'.pem', '.p12', '.pfx', '.key'}
 
 
-from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow, safe_chmod
+from ._platform import (
+    HAS_DIR_FD,
+    assert_no_symlink_ancestors,
+    open_regular_nofollow,
+    safe_chmod,
+    system_canonical,
+)
 
 
 def _visible(parts):
@@ -298,14 +304,14 @@ def _local_files(root, deadline):
             stream, _ = open_regular_nofollow(target)
             with stream as file:
                 return file.read(size + 1)
-        with _local_dir(root.parts + path[:-1]) as parent:
+        with _local_dir(system_canonical(root).parts + path[:-1]) as parent:
             fd = os.open(path[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             with os.fdopen(fd, 'rb') as file:
                 if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                     raise ValueError('non-regular local skill file')
                 return file.read(size + 1)
 
-    with _local_dir(root.parts) as fd:
+    with _local_dir(system_canonical(root).parts) as fd:
         files = list(scan(fd, ()))
     return files, read
 

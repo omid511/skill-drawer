@@ -110,6 +110,8 @@ requires-files: [~/local.conf, ~/folder.conf, ~/absent.conf]
             row, = requirements.check({"requires-mcp": ["unknown"]})
             self.assertEqual(row["status"], "unverified")
             self.assertNotIn("hidden-secret", repr(row))
+        if not hasattr(os, "mkfifo"):  # Windows has no named pipes on the filesystem
+            return
         config.unlink()
         os.mkfifo(config)
         row, = requirements.check({"requires-mcp": ["unknown"]})

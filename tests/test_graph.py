@@ -187,7 +187,8 @@ class SkillGraphAndMaintainTests(unittest.TestCase):
             sched = configure_schedule(state, calendar="Sun *-*-* 03:30:00", watch_dirs=[watch_dir], install=False)
             self.assertFalse(sched["installed"])
             self.assertIn("OnCalendar=Sun *-*-* 03:30:00", sched["timer_unit"])
-            self.assertIn(f"skill-drawer --state {state} maintain --apply", sched["service_unit"])
+            # Units carry canonical paths (macOS temp dirs live under /var -> /private/var).
+            self.assertIn(f"skill-drawer --state {state.resolve()} maintain --apply", sched["service_unit"])
 
     def test_upstream_reference_drift_persists_until_reconciled(self):
         with tempfile.TemporaryDirectory() as tmp:

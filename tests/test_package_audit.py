@@ -77,10 +77,11 @@ class BundleAuditTests(unittest.TestCase):
         outside = self.file('outside/target', 'sudo true\n')
         (rec.path.parent / 'linked-file').symlink_to(outside)
         (rec.path.parent / 'linked-dir').symlink_to(outside.parent, target_is_directory=True)
-        os.mkfifo(rec.path.parent / 'fifo')
-        self.assertEqual({(r['path'], r['rule']) for r in package_audit.scan(rec, None)}, {
-            ('linked-file', 'scan incomplete'), ('linked-dir', 'scan incomplete'), ('fifo', 'scan incomplete'),
-        })
+        expected = {('linked-file', 'scan incomplete'), ('linked-dir', 'scan incomplete')}
+        if hasattr(os, 'mkfifo'):  # Windows has no named pipes on the filesystem
+            os.mkfifo(rec.path.parent / 'fifo')
+            expected.add(('fifo', 'scan incomplete'))
+        self.assertEqual({(r['path'], r['rule']) for r in package_audit.scan(rec, None)}, expected)
         rec.path.unlink()
         rec.path.symlink_to(outside)
         self.assertIn(('SKILL.md', 'scan incomplete'),

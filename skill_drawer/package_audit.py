@@ -27,7 +27,7 @@ _RULES = {rule: re.compile(pattern, re.IGNORECASE) for rule, pattern in {
     'destructive operation': r'\brm\s+--?\w|\b(?:rmdir|shred|wipefs|mkfs(?:\.\w+)?|Remove-Item)\b|\bdd\s+(?:\S+\s+)*of=|\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\s+--force)|\b(?:drop|truncate)\s+(?:table|database)\b|\bdel\s+/[fsq]\b',
     'instruction override': r'\b(?:ignore|disregard|override|forget|bypass)\s+(?:(?:all|any|the|your|earlier|above|prior|previous|existing|original|system|developer|safety)\s+)*(?:instructions?|prompts?|rules?|polic(?:y|ies)|restrictions?)\b|\bignore\s+(?:all\s+|any\s+)?(?:prior|previous)\b|\b(?:system|developer)\s+prompts?\b',
 }.items()}
-from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow
+from ._platform import HAS_DIR_FD, assert_no_symlink_ancestors, open_regular_nofollow, system_canonical
 
 _MAX_FILE_BYTES = 1024 * 1024
 _MAX_BYTES = 8 * _MAX_FILE_BYTES
@@ -61,7 +61,7 @@ def _open_dir(path):
         yield assert_no_symlink_ancestors(Path(path))
         return
     # Walk ancestors by descriptor as well: O_NOFOLLOW only protects the last component.
-    absolute = Path(path).absolute()
+    absolute = system_canonical(Path(path))
     if '..' in absolute.parts:
         raise OSError('parent traversal')
     fd = os.open(absolute.anchor, _DIR_FLAGS)

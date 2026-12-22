@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from typing import TYPE_CHECKING
+from ._platform import is_linked
 
 if TYPE_CHECKING:
     from ig_model import ModelRun
@@ -265,7 +266,7 @@ def drawer_root(state: Path) -> Path:
 def _publish_bundle(target: Path, *, force: bool, removed=()):
     """Build outside the discovery tree; retain replaced bundles under archive/."""
     root = target.parents[3]
-    if target.is_symlink() or target.parent.resolve() != target.parent.absolute():
+    if target.is_symlink() or is_linked(target.parent):
         raise ValueError("cannot publish through a linked path")
     if target.exists() and (not force or not (target / "SKILL.md").is_file()):
         raise FileExistsError(f"cannot replace existing directory: {target}")
@@ -471,7 +472,7 @@ def load_skill_file(skill_md: Path, *, root: Path | None = None,
     if _manifest_only:
         from .staging import _open_regular
 
-        if skill_md.absolute() != skill_md.resolve(strict=True):
+        if is_linked(skill_md) or not skill_md.exists():
             raise ValueError(f"linked import guide: {skill_md}")
         stream, _ = _open_regular(skill_md)
         with stream:
@@ -545,7 +546,7 @@ def discover_skills(roots: list[Path], *, _unlinked: bool = False) -> tuple[list
     seen_real: set[Path] = set()
     symlinks_skipped = 0
     for root in roots:
-        if _unlinked and root.resolve() != root.absolute():
+        if _unlinked and is_linked(root):
             raise ValueError(f"linked import root: {root}")
         if not root.exists():
             raise ValueError(f"skill directory does not exist: {root}")
@@ -1889,7 +1890,7 @@ def _import_approved(state: Path, source_dirs: list[Path], *, apply: bool = Fals
             # Preserve the apply counter for collisions at the exact same target.
             skipped += int(apply and planned_targets[rec.slug] == dest)
             continue
-        if dest.parent.resolve() != dest.parent:
+        if is_linked(dest.parent):
             entry["conflict"] = {"reason": "symlinked_destination"}
             continue
         planned_targets[rec.slug] = dest
@@ -2153,7 +2154,7 @@ def merge_skills(
         dom = _validate_slug(domain or primary.domain, "domain")
         sub = _validate_slug(subcategory or primary.subcategory, "subcategory")
         target_dir = primary.path.parent
-        if target_dir.is_symlink() or target_dir.resolve() != target_dir.absolute():
+        if target_dir.is_symlink() or is_linked(target_dir):
             raise ValueError("cannot merge into a linked target")
         fm, body = _parse_frontmatter(primary.raw)
         merged_sources = list(dict.fromkeys([*(fm.get("sources") or primary.sources or []), *(absorbed.sources or [])]))
@@ -2202,7 +2203,7 @@ def merge_skills(
     dom = _validate_slug(domain or rec_a.domain, "domain")
     sub = _validate_slug(subcategory or rec_a.subcategory, "subcategory")
     target_dir = root / "drawers" / dom / sub / into
-    if target_dir.is_symlink() or target_dir.parent.resolve() != target_dir.parent.absolute():
+    if target_dir.is_symlink() or is_linked(target_dir.parent):
         raise ValueError("cannot merge into a linked target")
     if target_dir.exists() or into in {r.slug for r in discover_skills([root])[0]}:
         raise ValueError(f"merge requires a new skill name: {into}")

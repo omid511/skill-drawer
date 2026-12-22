@@ -10,7 +10,7 @@ from hashlib import file_digest
 from pathlib import Path
 
 from . import evidence, intake, settings, staging
-from ._platform import HAS_POSIX_PERMS, file_lock, is_private_stat
+from ._platform import HAS_POSIX_PERMS, file_lock, is_linked, is_private_stat
 from .cortex_queue import _check_target, _declares_conflict, _procedure, _script_guide
 from .drawer import _jaccard, _terms, discover_skills, drawer_root, find_broken_links
 from .graph import SkillGraph
@@ -73,7 +73,7 @@ def _context(state, ticket, rec, *, recovering=False):
     root = drawer_root(state)
     records = discover_skills([root])[0] if (root / 'drawers').is_dir() else []
     active = {r.slug: r for r in records}
-    if len(active) != len(records) or any(r.path.resolve() != r.path.absolute() for r in records):
+    if len(active) != len(records) or any(is_linked(r.path) for r in records):
         raise ValueError('duplicate or linked active guides; reconcile before approval')
     base = active.pop(rec.slug, None)
     if recovering and base and base.path.parent != staging._target(state, ticket):

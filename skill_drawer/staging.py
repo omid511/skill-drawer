@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
-from ._platform import open_regular_nofollow
+from ._platform import is_linked, open_regular_nofollow, safe_chmod
 from .drawer import (
     SkillRecord,
     _publish_bundle,
@@ -29,7 +29,7 @@ def _json(value: object) -> bytes:
 
 
 def _directory(path: Path) -> bool:
-    if path.resolve() != path.absolute():
+    if is_linked(path):
         raise ValueError(f"linked directory path: {path}")
     try:
         mode = path.lstat().st_mode
@@ -76,7 +76,10 @@ def _bundle(source: Path, destination: Path | None = None) -> str:
                         while chunk := stream.read(1024 * 1024):
                             file_digest.update(chunk)
                             output.write(chunk)
-                        os.fchmod(output.fileno(), 0o600 | executable)
+                        if hasattr(os, "fchmod"):
+                            os.fchmod(output.fileno(), 0o600 | executable)
+                        else:  # Windows: NTFS ACLs govern access
+                            safe_chmod(dest, 0o600 | executable)
             digest.update(_json(["file", relative.as_posix(), executable, file_digest.hexdigest()]))
             has_guide |= relative.parts == ("SKILL.md",)
 

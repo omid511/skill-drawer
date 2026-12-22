@@ -12,7 +12,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
-from ._platform import config_home, safe_chmod
+from ._platform import config_home, is_trusted_system_link, safe_chmod
 from .drawer import _render_router
 
 _HOOK = "skill-drawer-preflight"
@@ -205,7 +205,7 @@ def _guard(path: Path) -> None:
             mode = parent.lstat().st_mode
         except FileNotFoundError:
             continue
-        if not stat.S_ISDIR(mode):
+        if not stat.S_ISDIR(mode) and not is_trusted_system_link(parent):
             raise ValueError(f"foreign directory or symlink: {parent}")
 
 

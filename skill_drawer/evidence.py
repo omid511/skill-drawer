@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 
+from ._platform import is_linked, system_canonical
 from .alignment import preserves_instruction
 from .drawer import _parse_frontmatter, drawer_root
 from .reports import snapshot
@@ -29,7 +30,8 @@ def _load(text: str):
 
 
 def _plain_file(path: Path) -> bool:
-    return path.resolve(strict=True) == path and path.is_file()
+    path.resolve(strict=True)  # missing files still raise FileNotFoundError
+    return path.is_absolute() and not is_linked(path) and path.is_file()
 
 
 def _ledger(text: str, *, synthesis: bool) -> tuple[dict, list[dict], list[dict]]:
@@ -171,8 +173,8 @@ class _Evidence:
     def read(self, guide: Path) -> tuple[str, bool] | None:
         """Return current raw text and whether delivery is evidence-bound."""
         try:
-            guide = guide.absolute()
-            relative = guide.relative_to(drawer_root(self.state) / 'drawers')
+            guide = system_canonical(guide)
+            relative = guide.relative_to(system_canonical(drawer_root(self.state) / 'drawers'))
             if len(relative.parts) != 4 or relative.name != 'SKILL.md' or '..' in relative.parts:
                 return None
             return self._guide(guide)
@@ -187,8 +189,8 @@ def current(state: Path, guide: Path) -> bool:
 
 def staged_current(state: Path, guide: Path) -> bool:
     """Validate evidence only after staging has verified the ticket and bundle."""
-    guide = guide.absolute()
-    base = state.absolute()
+    guide = system_canonical(guide)
+    base = system_canonical(state)
     try:
         relative = guide.relative_to(base)
         if (len(relative.parts) != 4 or relative.name != 'SKILL.md'

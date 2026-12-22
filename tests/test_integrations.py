@@ -158,7 +158,7 @@ class IntegrationTests(unittest.TestCase):
 
         report = integrations.install(["agy"], self.exe, self.state, True, adopt=True)
         self.assertEqual(report["conflicts"], [])
-        self.assertIn(f"materialize-skill {gemini / 'skills/sample-skill'}", report["changes"])
+        self.assertIn(f"materialize-skill {gemini.resolve() / 'skills/sample-skill'}", report["changes"])
         self.assertFalse((gemini / "skills/sample-skill").is_symlink())
         self.assertTrue((gemini / "skills/sample-skill/SKILL.md").is_file())
         self.assertTrue((drawer_skill / "SKILL.md").is_file())
