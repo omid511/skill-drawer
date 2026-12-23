@@ -30,7 +30,7 @@ If you only have 5 skills, a flat `~/.claude/skills` folder works fine. Once you
 
 ## Demo
 
-https://github.com/user-attachments/assets/84421d30-bac9-497f-b113-5174af611a61
+https://github.com/user-attachments/assets/2980816c-3ab3-46bb-b0a0-d84dfe089698
 
 ## Install
 
